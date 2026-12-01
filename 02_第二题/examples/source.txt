@@ -1,0 +1,5 @@
+The reference sensor detected no increase in dark current at 25 °C [4]. This observation does not rule out a smaller change.
+
+Figure 2 reports a sampling interval of 5 ms for the test sensor and 10 ms for the reference sensor.
+
+Table 1. The normalized signal follows $S=(I-I_0)/I_0$ only for $I_0>0$.
