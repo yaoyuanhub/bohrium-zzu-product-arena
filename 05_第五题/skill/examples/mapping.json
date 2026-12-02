@@ -1,0 +1,24 @@
+{
+  "sources": [
+    {
+      "source_id": "A",
+      "file": "papers.json",
+      "rows": "/paragraphs",
+      "id": "/id",
+      "text": "/text",
+      "where": {
+        "/sid": "A"
+      }
+    },
+    {
+      "source_id": "B",
+      "file": "papers.json",
+      "rows": "/paragraphs",
+      "id": "/id",
+      "text": "/text",
+      "where": {
+        "/sid": "B"
+      }
+    }
+  ]
+}

@@ -1,0 +1,247 @@
+{
+  "nodes": [
+    {
+      "id": "a-op",
+      "label": "Optical profilometry",
+      "kind": "method",
+      "scope": "concept",
+      "evidence": [
+        [
+          "A",
+          "p1",
+          "Optical profilometry (OP) was used on plate P, a glass step standard.",
+          "Optical profilometry"
+        ],
+        [
+          "A",
+          "p1",
+          "Optical profilometry (OP) was used on plate P, a glass step standard.",
+          "OP"
+        ]
+      ]
+    },
+    {
+      "id": "b-op",
+      "label": "Optical profilometry",
+      "kind": "method",
+      "scope": "concept",
+      "evidence": [
+        [
+          "B",
+          "p1",
+          "Optical profilometry was used on plate P, a different polymer step standard.",
+          "Optical profilometry"
+        ]
+      ]
+    },
+    {
+      "id": "a-p",
+      "label": "plate P (glass)",
+      "kind": "sample",
+      "scope": "instance",
+      "evidence": [
+        [
+          "A",
+          "p1",
+          "Optical profilometry (OP) was used on plate P, a glass step standard.",
+          "plate P"
+        ]
+      ]
+    },
+    {
+      "id": "b-p",
+      "label": "plate P (polymer)",
+      "kind": "sample",
+      "scope": "instance",
+      "evidence": [
+        [
+          "B",
+          "p1",
+          "Optical profilometry was used on plate P, a different polymer step standard.",
+          "plate P"
+        ]
+      ]
+    },
+    {
+      "id": "a-h",
+      "label": "step height",
+      "kind": "metric",
+      "scope": "concept",
+      "evidence": [
+        [
+          "A",
+          "p2",
+          "On plate P, OP measured a step height of 12 µm at 21 °C.",
+          "step height"
+        ]
+      ]
+    },
+    {
+      "id": "b-h",
+      "label": "step height",
+      "kind": "metric",
+      "scope": "concept",
+      "evidence": [
+        [
+          "B",
+          "p2",
+          "For plate P at 28 °C, optical profilometry measured a step height of 9 µm.",
+          "step height"
+        ]
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "a1",
+      "from": "a-op",
+      "relation": "applies_to",
+      "to": "a-p",
+      "voice": "own",
+      "polarity": "affirmed",
+      "qualifiers": {
+        "material": "glass"
+      },
+      "evidence": [
+        [
+          "A",
+          "p1",
+          "Optical profilometry (OP) was used on plate P, a glass step standard."
+        ]
+      ]
+    },
+    {
+      "id": "b1",
+      "from": "b-op",
+      "relation": "applies_to",
+      "to": "b-p",
+      "voice": "own",
+      "polarity": "affirmed",
+      "qualifiers": {
+        "material": "polymer"
+      },
+      "evidence": [
+        [
+          "B",
+          "p1",
+          "Optical profilometry was used on plate P, a different polymer step standard."
+        ]
+      ]
+    },
+    {
+      "id": "a2",
+      "from": "a-op",
+      "relation": "measures",
+      "to": "a-h",
+      "voice": "own",
+      "polarity": "affirmed",
+      "qualifiers": {
+        "sample": "plate P",
+        "temperature": "21 °C",
+        "value": "12 µm"
+      },
+      "evidence": [
+        [
+          "A",
+          "p2",
+          "On plate P, OP measured a step height of 12 µm at 21 °C."
+        ]
+      ]
+    },
+    {
+      "id": "b2",
+      "from": "b-op",
+      "relation": "measures",
+      "to": "b-h",
+      "voice": "own",
+      "polarity": "affirmed",
+      "qualifiers": {
+        "sample": "plate P",
+        "temperature": "28 °C",
+        "value": "9 µm"
+      },
+      "evidence": [
+        [
+          "B",
+          "p2",
+          "For plate P at 28 °C, optical profilometry measured a step height of 9 µm."
+        ]
+      ]
+    }
+  ],
+  "alignments": [
+    {
+      "left": "a-op",
+      "right": "b-op",
+      "decision": "merge",
+      "reason": "Both passages name optical profilometry. A defines OP as its abbreviation. Only the method concept is shared.",
+      "evidence": [
+        [
+          "A",
+          "p1",
+          "Optical profilometry (OP) was used on plate P, a glass step standard."
+        ],
+        [
+          "B",
+          "p1",
+          "Optical profilometry was used on plate P, a different polymer step standard."
+        ]
+      ]
+    },
+    {
+      "left": "a-p",
+      "right": "b-p",
+      "decision": "distinct",
+      "reason": "The label plate P denotes a glass standard in A and a different polymer standard in B.",
+      "evidence": [
+        [
+          "A",
+          "p1",
+          "Optical profilometry (OP) was used on plate P, a glass step standard."
+        ],
+        [
+          "B",
+          "p1",
+          "Optical profilometry was used on plate P, a different polymer step standard."
+        ]
+      ]
+    },
+    {
+      "left": "a-h",
+      "right": "b-h",
+      "decision": "merge",
+      "reason": "Both name the measured length as step height; sample, temperature and observed values remain paper-specific.",
+      "evidence": [
+        [
+          "A",
+          "p2",
+          "On plate P, OP measured a step height of 12 µm at 21 °C."
+        ],
+        [
+          "B",
+          "p2",
+          "For plate P at 28 °C, optical profilometry measured a step height of 9 µm."
+        ]
+      ]
+    }
+  ],
+  "issues": [
+    {
+      "category": "not_reported",
+      "detail": "No within-sample temperature comparison is reported in these five example paragraphs.",
+      "next_step": "A temperature-effect estimate would require measurements on the same specimen or a controlled comparison.",
+      "evidence": [
+        [
+          "A",
+          "p2",
+          "On plate P, OP measured a step height of 12 µm at 21 °C."
+        ],
+        [
+          "B",
+          "p2",
+          "For plate P at 28 °C, optical profilometry measured a step height of 9 µm."
+        ]
+      ]
+    }
+  ]
+}

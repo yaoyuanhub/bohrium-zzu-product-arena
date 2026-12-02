@@ -1,0 +1,44 @@
+[
+  {
+    "id": "q1",
+    "question": "A 实际在哪种样品上使用 OP？",
+    "mode": "edges",
+    "filter": {
+      "source_id": "A",
+      "from": "a-op",
+      "relation": "applies_to",
+      "voice": "own"
+    }
+  },
+  {
+    "id": "q2",
+    "question": "两篇对台阶高度分别报告了什么值，各在什么温度下？",
+    "mode": "compare",
+    "sources": [
+      "A",
+      "B"
+    ],
+    "filter": {
+      "from": "a-op",
+      "relation": "measures",
+      "voice": "own"
+    },
+    "limit_note": "样品与温度同时变化，不能把两个读数之差解释为温度效应。"
+  },
+  {
+    "id": "q3",
+    "question": "两处 plate P 是否是同一块标准样品？",
+    "mode": "alignment",
+    "node": "a-p"
+  },
+  {
+    "id": "q4",
+    "question": "是否报告光学轮廓术优于另一方法？",
+    "mode": "edges",
+    "filter": {
+      "from": "a-op",
+      "relation": "outperforms",
+      "voice": "own"
+    }
+  }
+]

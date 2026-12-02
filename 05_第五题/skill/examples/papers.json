@@ -1,0 +1,30 @@
+{
+  "notice": "Fictional teaching input only. A and B are distinct documents represented in one index.",
+  "paragraphs": [
+    {
+      "sid": "A",
+      "id": "p1",
+      "text": "Optical profilometry (OP) was used on plate P, a glass step standard."
+    },
+    {
+      "sid": "A",
+      "id": "p2",
+      "text": "On plate P, OP measured a step height of 12 µm at 21 °C."
+    },
+    {
+      "sid": "A",
+      "id": "p3",
+      "text": "The authors suggested that better polishing might reduce scatter."
+    },
+    {
+      "sid": "B",
+      "id": "p1",
+      "text": "Optical profilometry was used on plate P, a different polymer step standard."
+    },
+    {
+      "sid": "B",
+      "id": "p2",
+      "text": "For plate P at 28 °C, optical profilometry measured a step height of 9 µm."
+    }
+  ]
+}
