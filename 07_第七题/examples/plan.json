@@ -1,0 +1,35 @@
+{
+  "draft": "draft.md",
+  "libraries": [
+    {
+      "ns": "lib",
+      "file": "example.bib"
+    }
+  ],
+  "sources": {
+    "lib/test": [
+      "source.txt"
+    ]
+  },
+  "style": "gb2015",
+  "edits": [
+    {
+      "old": "装置使用两次读数[8]。",
+      "new": "装置在校准时使用两次读数{{cite}}。",
+      "location": "校准记录 / 第1段",
+      "reason": "补回适用条件并更新旧号",
+      "links": [
+        {
+          "key": "lib/test",
+          "basis": "direct",
+          "why": "方法段给出装置、校准条件和读数次数。",
+          "proof": {
+            "file": "source.txt",
+            "locator": "方法第2段",
+            "quote": "装置在校准时使用两次读数。"
+          }
+        }
+      ]
+    }
+  ]
+}
