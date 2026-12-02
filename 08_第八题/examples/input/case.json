@@ -1,0 +1,40 @@
+{
+  "case_id": "demo-optical",
+  "task_mode": "full",
+  "output_contract": {
+    "type": "object",
+    "required": [
+      "case_id",
+      "status",
+      "paper",
+      "uncertainties"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "case_id": {
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "complete",
+          "partial"
+        ]
+      },
+      "paper": {
+        "type": "object",
+        "required": [
+          "markdown"
+        ],
+        "properties": {
+          "markdown": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "uncertainties": {
+        "type": "array"
+      }
+    }
+  }
+}

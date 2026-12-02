@@ -1,0 +1,33 @@
+{
+  "case_id": "demo-optical",
+  "draft_sha256": "0b58302f398b5b6176ff41deab16e470717ed65465d711c0a9f0ca7e967e6625",
+  "reviews": [
+    {
+      "track": "scientific",
+      "execution": "unavailable",
+      "reviewer": "fixture",
+      "limits": [
+        "Fictional deterministic demonstration. This is not an independent review."
+      ],
+      "issues": []
+    },
+    {
+      "track": "argument",
+      "execution": "unavailable",
+      "reviewer": "fixture",
+      "limits": [
+        "Fictional deterministic demonstration. This is not an independent review."
+      ],
+      "issues": []
+    },
+    {
+      "track": "writing",
+      "execution": "unavailable",
+      "reviewer": "fixture",
+      "limits": [
+        "Fictional deterministic demonstration. This is not an independent review."
+      ],
+      "issues": []
+    }
+  ]
+}

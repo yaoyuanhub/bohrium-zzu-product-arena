@@ -1,0 +1,16 @@
+{
+  "case_id": "demo-optical",
+  "status": "complete",
+  "result": {
+    "case_id": "demo-optical",
+    "status": "complete",
+    "paper": {
+      "markdown": ""
+    },
+    "uncertainties": []
+  },
+  "bindings": {
+    "/paper/markdown": "manuscript",
+    "/uncertainties": "uncertainties"
+  }
+}

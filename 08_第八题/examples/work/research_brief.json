@@ -1,0 +1,23 @@
+{
+  "case_id": "demo-optical",
+  "questions": [
+    {
+      "id": "Q1",
+      "question": "How do the windows compare under glare?",
+      "stakes": "Window selection for this setup"
+    }
+  ],
+  "statements": [
+    {
+      "id": "B1",
+      "question": "Q1",
+      "field": "method",
+      "text": "We compared fixed and adaptive windows on the same pulses with intermittent glare.",
+      "scope": "This setup",
+      "provenance": "target_original",
+      "evidence": [
+        "E5"
+      ]
+    }
+  ]
+}

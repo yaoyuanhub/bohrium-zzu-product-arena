@@ -1,0 +1,2 @@
+# Python 3.8 or newer. Runtime helpers use only the standard library.
+# Optional PDF text extraction uses the system pdftotext command.

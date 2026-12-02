@@ -1,0 +1,244 @@
+{
+  "case_id": "demo-optical",
+  "papers": [
+    {
+      "id": "P1",
+      "work": "W1",
+      "path": "vale.md",
+      "title": "Window response under steady light",
+      "authors": [
+        "Vale"
+      ],
+      "year": 2024,
+      "venue": "Fictional Notes",
+      "doi_or_url": "",
+      "version": "supplied",
+      "access": "extract",
+      "origin": "provided_primary",
+      "verification": "verified",
+      "question": "",
+      "object": "",
+      "method": "",
+      "data": "",
+      "design": "",
+      "baseline": "",
+      "metrics": [],
+      "findings": [],
+      "limitations": [],
+      "scope": "",
+      "metadata": "E1",
+      "bib": "[1] Vale. Window response under steady light. Fictional Notes, 2024."
+    },
+    {
+      "id": "P2",
+      "work": "W2",
+      "path": "li.md",
+      "title": "Adaptive response under steady light",
+      "authors": [
+        "Li"
+      ],
+      "year": 2024,
+      "venue": "Fictional Notes",
+      "doi_or_url": "",
+      "version": "supplied",
+      "access": "extract",
+      "origin": "provided_primary",
+      "verification": "verified",
+      "question": "",
+      "object": "",
+      "method": "",
+      "data": "",
+      "design": "",
+      "baseline": "",
+      "metrics": [],
+      "findings": [],
+      "limitations": [],
+      "scope": "",
+      "metadata": "E3",
+      "bib": "[2] Li. Adaptive response under steady light. Fictional Notes, 2024."
+    },
+    {
+      "id": "P3",
+      "work": "W3",
+      "path": "target.md",
+      "title": "Fictional target study",
+      "authors": [
+        "Demo"
+      ],
+      "year": 2024,
+      "venue": "Fictional Notes",
+      "doi_or_url": "",
+      "version": "supplied",
+      "access": "extract",
+      "origin": "target",
+      "verification": "partial",
+      "question": "",
+      "object": "",
+      "method": "",
+      "data": "",
+      "design": "",
+      "baseline": "",
+      "metrics": [],
+      "findings": [],
+      "limitations": [],
+      "scope": ""
+    }
+  ],
+  "evidence": [
+    {
+      "id": "E1",
+      "paper": "P1",
+      "claim_supported": "Vale. 2024. Window response under steady light. Fictional Notes.",
+      "quote": "Vale. 2024. Window response under steady light. Fictional Notes.",
+      "location": {
+        "where": "line 1",
+        "lines": [
+          1,
+          1
+        ]
+      },
+      "kind": "metadata",
+      "conditions": [],
+      "scope": "Supplied example",
+      "confidence": "high"
+    },
+    {
+      "id": "E2",
+      "paper": "P1",
+      "claim_supported": "A fixed window was measured under steady light.",
+      "quote": "A fixed window was measured under steady light.",
+      "location": {
+        "where": "line 2",
+        "lines": [
+          2,
+          2
+        ]
+      },
+      "kind": "method",
+      "conditions": [],
+      "scope": "Supplied example",
+      "confidence": "high"
+    },
+    {
+      "id": "E3",
+      "paper": "P2",
+      "claim_supported": "Li. 2024. Adaptive response under steady light. Fictional Notes.",
+      "quote": "Li. 2024. Adaptive response under steady light. Fictional Notes.",
+      "location": {
+        "where": "line 1",
+        "lines": [
+          1,
+          1
+        ]
+      },
+      "kind": "metadata",
+      "conditions": [],
+      "scope": "Supplied example",
+      "confidence": "high"
+    },
+    {
+      "id": "E4",
+      "paper": "P2",
+      "claim_supported": "Adaptive smoothing was measured under steady light.",
+      "quote": "Adaptive smoothing was measured under steady light.",
+      "location": {
+        "where": "line 2",
+        "lines": [
+          2,
+          2
+        ]
+      },
+      "kind": "method",
+      "conditions": [],
+      "scope": "Supplied example",
+      "confidence": "high"
+    },
+    {
+      "id": "E5",
+      "paper": "P3",
+      "claim_supported": "We compared fixed and adaptive windows on the same pulses with intermittent glare.",
+      "quote": "We compared fixed and adaptive windows on the same pulses with intermittent glare.",
+      "location": {
+        "where": "line 2",
+        "lines": [
+          2,
+          2
+        ]
+      },
+      "kind": "method",
+      "conditions": [],
+      "scope": "Supplied example",
+      "confidence": "high"
+    },
+    {
+      "id": "E6",
+      "paper": "P3",
+      "claim_supported": "The median absolute timing error was 4 ms with the fixed window and 3 ms with the adaptive window in this setup.",
+      "quote": "The median absolute timing error was 4 ms with the fixed window and 3 ms with the adaptive window in this setup.",
+      "location": {
+        "where": "line 3",
+        "lines": [
+          3,
+          3
+        ]
+      },
+      "kind": "result",
+      "conditions": [],
+      "scope": "Supplied example",
+      "confidence": "high",
+      "metric": {
+        "name": "median absolute timing error",
+        "unit": "ms",
+        "statistical_unit": "pulse",
+        "comparator": "fixed vs adaptive"
+      }
+    }
+  ],
+  "claims": [
+    {
+      "id": "C1",
+      "role": "background",
+      "evidence": [
+        "E5"
+      ]
+    },
+    {
+      "id": "C2",
+      "role": "prior",
+      "evidence": [
+        "E2",
+        "E4"
+      ]
+    },
+    {
+      "id": "C3",
+      "role": "gap",
+      "evidence": [
+        "E2",
+        "E4"
+      ]
+    },
+    {
+      "id": "C4",
+      "role": "method",
+      "evidence": [
+        "E5"
+      ]
+    },
+    {
+      "id": "C5",
+      "role": "contribution",
+      "evidence": [
+        "E6"
+      ]
+    },
+    {
+      "id": "C6",
+      "role": "comparison",
+      "evidence": [
+        "E2",
+        "E4"
+      ]
+    }
+  ]
+}

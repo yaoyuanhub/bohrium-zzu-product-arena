@@ -1,0 +1,16 @@
+---
+name: research-argument-engine
+description: Write and revise research introductions and related work from supplied papers, drafts, tables and results. Use for evidence-grounded literature comparison, gap and contribution positioning, scoped editing, citation insertion or review.
+---
+
+# Research Argument Engine v5
+
+Return an editable scholarly deliverable governed by the actual task and original case contract. Use scientific details from the current sources. A concise manuscript should carry the reasoning readers need; put evidence and editorial uncertainties in the structured records.
+
+1. Run `python3 /skills/weekly-skill/scripts/rae.py inspect`. Read the task and actual input. Establish target section, intended reader, language, length, type of delivery and any locked passages. Choose the route in [workflow](references/workflow.md). Use [data templates](templates/records.json) for the work records. Copy only applicable shapes and replace all illustrative values.
+2. Build the research brief from the target paper before interpreting prior work. Track bibliographic identity, versions and usable original evidence. To find an alternative term, theorem, appendix, table note or comparator without loading every page, use the CLI's `index` and inspect candidate locations in the source. Record uncertainty about OCR, a secondary summary or missing original explicitly. Check `--phase evidence`.
+3. On full and relevant specialty routes do the comparison, gap challenge and argument stages required by the selected workflow. Check `--phase argument` before writing. Read [argument construction](references/argument.md) when comparing literature or positioning a contribution. Give the strongest plausible counterexample a fair reading. If it defeats the intended gap, narrow the scope or position the work as replication, extension or design as evidence permits.
+4. Write the requested editable draft in `/app/work/marked.md`. Mark each independently verifiable claim with `⟦C1⟧…⟦/⟧`; the builder derives its exact text. Draft each comparison around the research question and the consequential contrast. For numerical results specify outcome, condition, comparator, unit, and how groups were aggregated. For a local edit read the sentences before and after the editable text. In `delivery.json` use the original result shape, bindings and status vocabulary. Check `--phase draft` and save the actual early deliverable and any outstanding information.
+5. Run [three review tracks](references/review.md) on the clean manuscript. Use a fresh reviewer context when available. Each track must return located findings and how to address them, or a concrete account of what it checked. Fix mandatory issues. Refresh the report for the revised text and link addressed issues to a change. Run `python3 /skills/weekly-skill/scripts/rae.py build` and read back the files in `/app/output`.
+
+The output contract supplied with the case determines the deliverable. It can require another editable file or a structured revision. Use the available document tooling for actual binary artifacts and previews and attach them through the builder. During incomplete work preserve the usable part and state which result, source or technical dependency is missing. Use the on-disk [installation and commands](README.md) and [worked example](examples/walkthrough.md).

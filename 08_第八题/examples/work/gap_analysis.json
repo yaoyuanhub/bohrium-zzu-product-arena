@@ -1,0 +1,53 @@
+{
+  "case_id": "demo-optical",
+  "gaps": [
+    {
+      "id": "GAP1",
+      "question": "Q1",
+      "groups": [
+        "G1"
+      ],
+      "closest_prior": [
+        "P1",
+        "P2"
+      ],
+      "established": [
+        "Both windows were previously measured"
+      ],
+      "unresolved_question": "Relative timing errors under glare",
+      "missing_comparison": "Fixed and adaptive on same glare pulses",
+      "importance": "Window selection",
+      "support": [
+        "E2",
+        "E4"
+      ],
+      "counterevidence": [
+        "E2",
+        "E4"
+      ],
+      "status": "narrowed",
+      "original_claim": "Window response has not been measured",
+      "safe_claim": "Prior steady-light evidence leaves the paired comparison under glare open",
+      "challenges": [
+        {
+          "paper": "P1",
+          "test": "Were smoothing windows studied previously?",
+          "evidence": [
+            "E2"
+          ],
+          "verdict": "limits",
+          "reason": "Measured under steady light"
+        },
+        {
+          "paper": "P2",
+          "test": "Were smoothing windows studied previously?",
+          "evidence": [
+            "E4"
+          ],
+          "verdict": "limits",
+          "reason": "Measured under steady light"
+        }
+      ]
+    }
+  ]
+}

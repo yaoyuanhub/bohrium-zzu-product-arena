@@ -1,0 +1,596 @@
+{
+  "task_spec": {
+    "case_id": "demo-optical",
+    "mode": "full",
+    "task_basis": "task.md requests both sections",
+    "sections": [
+      "Introduction",
+      "Related Work"
+    ],
+    "language": "English",
+    "audience": "optical measurements",
+    "style": "short report",
+    "citation_style": "numbered",
+    "materials": [
+      "target.md",
+      "vale.md",
+      "li.md"
+    ],
+    "unknowns": [],
+    "length": {
+      "unit": "words",
+      "scope": "body",
+      "minimum": 80,
+      "maximum": 210
+    },
+    "locks": [],
+    "required_headings": [
+      "Introduction",
+      "Related Work"
+    ]
+  },
+  "research_brief": {
+    "case_id": "demo-optical",
+    "questions": [
+      {
+        "id": "Q1",
+        "question": "How do the windows compare under glare?",
+        "stakes": "Window selection for this setup"
+      }
+    ],
+    "statements": [
+      {
+        "id": "B1",
+        "question": "Q1",
+        "field": "method",
+        "text": "We compared fixed and adaptive windows on the same pulses with intermittent glare.",
+        "scope": "This setup",
+        "provenance": "target_original",
+        "evidence": [
+          "E5"
+        ]
+      }
+    ]
+  },
+  "evidence_ledger": {
+    "case_id": "demo-optical",
+    "papers": [
+      {
+        "id": "P1",
+        "work": "W1",
+        "path": "vale.md",
+        "title": "Window response under steady light",
+        "authors": [
+          "Vale"
+        ],
+        "year": 2024,
+        "venue": "Fictional Notes",
+        "doi_or_url": "",
+        "version": "supplied",
+        "access": "extract",
+        "origin": "provided_primary",
+        "verification": "verified",
+        "question": "",
+        "object": "",
+        "method": "",
+        "data": "",
+        "design": "",
+        "baseline": "",
+        "metrics": [],
+        "findings": [],
+        "limitations": [],
+        "scope": "",
+        "metadata": "E1",
+        "bib": "[1] Vale. Window response under steady light. Fictional Notes, 2024."
+      },
+      {
+        "id": "P2",
+        "work": "W2",
+        "path": "li.md",
+        "title": "Adaptive response under steady light",
+        "authors": [
+          "Li"
+        ],
+        "year": 2024,
+        "venue": "Fictional Notes",
+        "doi_or_url": "",
+        "version": "supplied",
+        "access": "extract",
+        "origin": "provided_primary",
+        "verification": "verified",
+        "question": "",
+        "object": "",
+        "method": "",
+        "data": "",
+        "design": "",
+        "baseline": "",
+        "metrics": [],
+        "findings": [],
+        "limitations": [],
+        "scope": "",
+        "metadata": "E3",
+        "bib": "[2] Li. Adaptive response under steady light. Fictional Notes, 2024."
+      },
+      {
+        "id": "P3",
+        "work": "W3",
+        "path": "target.md",
+        "title": "Fictional target study",
+        "authors": [
+          "Demo"
+        ],
+        "year": 2024,
+        "venue": "Fictional Notes",
+        "doi_or_url": "",
+        "version": "supplied",
+        "access": "extract",
+        "origin": "target",
+        "verification": "partial",
+        "question": "",
+        "object": "",
+        "method": "",
+        "data": "",
+        "design": "",
+        "baseline": "",
+        "metrics": [],
+        "findings": [],
+        "limitations": [],
+        "scope": ""
+      }
+    ],
+    "evidence": [
+      {
+        "id": "E1",
+        "paper": "P1",
+        "claim_supported": "Vale. 2024. Window response under steady light. Fictional Notes.",
+        "quote": "Vale. 2024. Window response under steady light. Fictional Notes.",
+        "location": {
+          "where": "line 1",
+          "lines": [
+            1,
+            1
+          ]
+        },
+        "kind": "metadata",
+        "conditions": [],
+        "scope": "Supplied example",
+        "confidence": "high"
+      },
+      {
+        "id": "E2",
+        "paper": "P1",
+        "claim_supported": "A fixed window was measured under steady light.",
+        "quote": "A fixed window was measured under steady light.",
+        "location": {
+          "where": "line 2",
+          "lines": [
+            2,
+            2
+          ]
+        },
+        "kind": "method",
+        "conditions": [],
+        "scope": "Supplied example",
+        "confidence": "high"
+      },
+      {
+        "id": "E3",
+        "paper": "P2",
+        "claim_supported": "Li. 2024. Adaptive response under steady light. Fictional Notes.",
+        "quote": "Li. 2024. Adaptive response under steady light. Fictional Notes.",
+        "location": {
+          "where": "line 1",
+          "lines": [
+            1,
+            1
+          ]
+        },
+        "kind": "metadata",
+        "conditions": [],
+        "scope": "Supplied example",
+        "confidence": "high"
+      },
+      {
+        "id": "E4",
+        "paper": "P2",
+        "claim_supported": "Adaptive smoothing was measured under steady light.",
+        "quote": "Adaptive smoothing was measured under steady light.",
+        "location": {
+          "where": "line 2",
+          "lines": [
+            2,
+            2
+          ]
+        },
+        "kind": "method",
+        "conditions": [],
+        "scope": "Supplied example",
+        "confidence": "high"
+      },
+      {
+        "id": "E5",
+        "paper": "P3",
+        "claim_supported": "We compared fixed and adaptive windows on the same pulses with intermittent glare.",
+        "quote": "We compared fixed and adaptive windows on the same pulses with intermittent glare.",
+        "location": {
+          "where": "line 2",
+          "lines": [
+            2,
+            2
+          ]
+        },
+        "kind": "method",
+        "conditions": [],
+        "scope": "Supplied example",
+        "confidence": "high"
+      },
+      {
+        "id": "E6",
+        "paper": "P3",
+        "claim_supported": "The median absolute timing error was 4 ms with the fixed window and 3 ms with the adaptive window in this setup.",
+        "quote": "The median absolute timing error was 4 ms with the fixed window and 3 ms with the adaptive window in this setup.",
+        "location": {
+          "where": "line 3",
+          "lines": [
+            3,
+            3
+          ]
+        },
+        "kind": "result",
+        "conditions": [],
+        "scope": "Supplied example",
+        "confidence": "high",
+        "metric": {
+          "name": "median absolute timing error",
+          "unit": "ms",
+          "statistical_unit": "pulse",
+          "comparator": "fixed vs adaptive"
+        }
+      }
+    ],
+    "claims": [
+      {
+        "id": "C1",
+        "role": "background",
+        "evidence": [
+          "E5"
+        ]
+      },
+      {
+        "id": "C2",
+        "role": "prior",
+        "evidence": [
+          "E2",
+          "E4"
+        ]
+      },
+      {
+        "id": "C3",
+        "role": "gap",
+        "evidence": [
+          "E2",
+          "E4"
+        ]
+      },
+      {
+        "id": "C4",
+        "role": "method",
+        "evidence": [
+          "E5"
+        ]
+      },
+      {
+        "id": "C5",
+        "role": "contribution",
+        "evidence": [
+          "E6"
+        ]
+      },
+      {
+        "id": "C6",
+        "role": "comparison",
+        "evidence": [
+          "E2",
+          "E4"
+        ]
+      }
+    ]
+  },
+  "comparison_matrix": {
+    "case_id": "demo-optical",
+    "question": "Q1",
+    "axes": [
+      {
+        "id": "X1",
+        "label": "window under illumination",
+        "reason": "Glare affects the intended decision"
+      }
+    ],
+    "coverage": [
+      {
+        "paper": "P1",
+        "decision": "include",
+        "reason": "Measures a window under steady light"
+      },
+      {
+        "paper": "P2",
+        "decision": "include",
+        "reason": "Measures a window under steady light"
+      }
+    ],
+    "groups": [
+      {
+        "id": "G1",
+        "label": "steady light",
+        "axis": "X1",
+        "shared_question": "Window behavior",
+        "rationale": "Both examine smoothing windows under steady light",
+        "papers": [
+          "P1",
+          "P2"
+        ],
+        "common": [
+          "steady lighting"
+        ],
+        "differences": [
+          "fixed and adaptive"
+        ],
+        "limits": [
+          "no glare"
+        ],
+        "cells": [
+          {
+            "paper": "P1",
+            "axis": "X1",
+            "value": "fixed in steady light",
+            "evidence": [
+              "E2"
+            ]
+          },
+          {
+            "paper": "P2",
+            "axis": "X1",
+            "value": "adaptive in steady light",
+            "evidence": [
+              "E4"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "gap_analysis": {
+    "case_id": "demo-optical",
+    "gaps": [
+      {
+        "id": "GAP1",
+        "question": "Q1",
+        "groups": [
+          "G1"
+        ],
+        "closest_prior": [
+          "P1",
+          "P2"
+        ],
+        "established": [
+          "Both windows were previously measured"
+        ],
+        "unresolved_question": "Relative timing errors under glare",
+        "missing_comparison": "Fixed and adaptive on same glare pulses",
+        "importance": "Window selection",
+        "support": [
+          "E2",
+          "E4"
+        ],
+        "counterevidence": [
+          "E2",
+          "E4"
+        ],
+        "status": "narrowed",
+        "original_claim": "Window response has not been measured",
+        "safe_claim": "Prior steady-light evidence leaves the paired comparison under glare open",
+        "challenges": [
+          {
+            "paper": "P1",
+            "test": "Were smoothing windows studied previously?",
+            "evidence": [
+              "E2"
+            ],
+            "verdict": "limits",
+            "reason": "Measured under steady light"
+          },
+          {
+            "paper": "P2",
+            "test": "Were smoothing windows studied previously?",
+            "evidence": [
+              "E4"
+            ],
+            "verdict": "limits",
+            "reason": "Measured under steady light"
+          }
+        ]
+      }
+    ]
+  },
+  "argument_map": {
+    "case_id": "demo-optical",
+    "outline": [
+      {
+        "id": "L1",
+        "section": "introduction",
+        "role": "background",
+        "question": "Q1",
+        "purpose": "Introduce timing",
+        "links": [],
+        "claims": [
+          "C1"
+        ]
+      },
+      {
+        "id": "L2",
+        "section": "introduction",
+        "role": "problem",
+        "question": "Q1",
+        "purpose": "Narrow to glare",
+        "links": [],
+        "claims": [
+          "C1"
+        ]
+      },
+      {
+        "id": "L3",
+        "section": "introduction",
+        "role": "prior",
+        "question": "Q1",
+        "purpose": "State known steady-light evidence",
+        "links": [
+          "P1",
+          "P2"
+        ],
+        "claims": [
+          "C2"
+        ]
+      },
+      {
+        "id": "L4",
+        "section": "introduction",
+        "role": "gap",
+        "question": "Q1",
+        "purpose": "Show missing comparison",
+        "links": [
+          "GAP1"
+        ],
+        "claims": [
+          "C3"
+        ]
+      },
+      {
+        "id": "L5",
+        "section": "introduction",
+        "role": "goal",
+        "question": "Q1",
+        "purpose": "Test same pulse comparison",
+        "links": [],
+        "claims": [
+          "C4"
+        ]
+      },
+      {
+        "id": "L6",
+        "section": "introduction",
+        "role": "method",
+        "question": "Q1",
+        "purpose": "Explain pairing",
+        "links": [
+          "E5"
+        ],
+        "claims": [
+          "C4"
+        ]
+      },
+      {
+        "id": "L7",
+        "section": "introduction",
+        "role": "contribution",
+        "question": "Q1",
+        "purpose": "State bounded result",
+        "links": [
+          "K1"
+        ],
+        "claims": [
+          "C5"
+        ]
+      },
+      {
+        "id": "L8",
+        "section": "related",
+        "role": "comparison",
+        "question": "Q1",
+        "purpose": "Compare fixed and adaptive mechanisms",
+        "links": [
+          "G1"
+        ],
+        "claims": [
+          "C6"
+        ]
+      }
+    ],
+    "contributions": [
+      {
+        "id": "K1",
+        "question": "Q1",
+        "gap": "GAP1",
+        "method": [
+          "E5"
+        ],
+        "result": [
+          "E6"
+        ],
+        "claims": [
+          "C4",
+          "C5"
+        ],
+        "level": "finding",
+        "strength": "limited",
+        "safe_statement": "Errors were 4 and 3 ms in this setup",
+        "excluded_extensions": [
+          "Other setups or mechanisms"
+        ]
+      }
+    ]
+  },
+  "review_report": {
+    "case_id": "demo-optical",
+    "draft_sha256": "0b58302f398b5b6176ff41deab16e470717ed65465d711c0a9f0ca7e967e6625",
+    "reviews": [
+      {
+        "track": "scientific",
+        "execution": "unavailable",
+        "reviewer": "fixture",
+        "limits": [
+          "Fictional deterministic demonstration. This is not an independent review."
+        ],
+        "issues": []
+      },
+      {
+        "track": "argument",
+        "execution": "unavailable",
+        "reviewer": "fixture",
+        "limits": [
+          "Fictional deterministic demonstration. This is not an independent review."
+        ],
+        "issues": []
+      },
+      {
+        "track": "writing",
+        "execution": "unavailable",
+        "reviewer": "fixture",
+        "limits": [
+          "Fictional deterministic demonstration. This is not an independent review."
+        ],
+        "issues": []
+      }
+    ]
+  },
+  "revision_log": {
+    "case_id": "demo-optical",
+    "changes": [],
+    "uncertainties": []
+  },
+  "delivery": {
+    "case_id": "demo-optical",
+    "status": "complete",
+    "result": {
+      "case_id": "demo-optical",
+      "status": "complete",
+      "paper": {
+        "markdown": ""
+      },
+      "uncertainties": []
+    },
+    "bindings": {
+      "/paper/markdown": "manuscript",
+      "/uncertainties": "uncertainties"
+    }
+  }
+}

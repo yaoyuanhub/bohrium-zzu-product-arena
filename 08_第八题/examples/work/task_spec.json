@@ -1,0 +1,30 @@
+{
+  "case_id": "demo-optical",
+  "mode": "full",
+  "task_basis": "task.md requests both sections",
+  "sections": [
+    "Introduction",
+    "Related Work"
+  ],
+  "language": "English",
+  "audience": "optical measurements",
+  "style": "short report",
+  "citation_style": "numbered",
+  "materials": [
+    "target.md",
+    "vale.md",
+    "li.md"
+  ],
+  "unknowns": [],
+  "length": {
+    "unit": "words",
+    "scope": "body",
+    "minimum": 80,
+    "maximum": 210
+  },
+  "locks": [],
+  "required_headings": [
+    "Introduction",
+    "Related Work"
+  ]
+}

@@ -1,0 +1,63 @@
+{
+  "case_id": "demo-optical",
+  "question": "Q1",
+  "axes": [
+    {
+      "id": "X1",
+      "label": "window under illumination",
+      "reason": "Glare affects the intended decision"
+    }
+  ],
+  "coverage": [
+    {
+      "paper": "P1",
+      "decision": "include",
+      "reason": "Measures a window under steady light"
+    },
+    {
+      "paper": "P2",
+      "decision": "include",
+      "reason": "Measures a window under steady light"
+    }
+  ],
+  "groups": [
+    {
+      "id": "G1",
+      "label": "steady light",
+      "axis": "X1",
+      "shared_question": "Window behavior",
+      "rationale": "Both examine smoothing windows under steady light",
+      "papers": [
+        "P1",
+        "P2"
+      ],
+      "common": [
+        "steady lighting"
+      ],
+      "differences": [
+        "fixed and adaptive"
+      ],
+      "limits": [
+        "no glare"
+      ],
+      "cells": [
+        {
+          "paper": "P1",
+          "axis": "X1",
+          "value": "fixed in steady light",
+          "evidence": [
+            "E2"
+          ]
+        },
+        {
+          "paper": "P2",
+          "axis": "X1",
+          "value": "adaptive in steady light",
+          "evidence": [
+            "E4"
+          ]
+        }
+      ]
+    }
+  ]
+}

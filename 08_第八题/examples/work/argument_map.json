@@ -1,0 +1,127 @@
+{
+  "case_id": "demo-optical",
+  "outline": [
+    {
+      "id": "L1",
+      "section": "introduction",
+      "role": "background",
+      "question": "Q1",
+      "purpose": "Introduce timing",
+      "links": [],
+      "claims": [
+        "C1"
+      ]
+    },
+    {
+      "id": "L2",
+      "section": "introduction",
+      "role": "problem",
+      "question": "Q1",
+      "purpose": "Narrow to glare",
+      "links": [],
+      "claims": [
+        "C1"
+      ]
+    },
+    {
+      "id": "L3",
+      "section": "introduction",
+      "role": "prior",
+      "question": "Q1",
+      "purpose": "State known steady-light evidence",
+      "links": [
+        "P1",
+        "P2"
+      ],
+      "claims": [
+        "C2"
+      ]
+    },
+    {
+      "id": "L4",
+      "section": "introduction",
+      "role": "gap",
+      "question": "Q1",
+      "purpose": "Show missing comparison",
+      "links": [
+        "GAP1"
+      ],
+      "claims": [
+        "C3"
+      ]
+    },
+    {
+      "id": "L5",
+      "section": "introduction",
+      "role": "goal",
+      "question": "Q1",
+      "purpose": "Test same pulse comparison",
+      "links": [],
+      "claims": [
+        "C4"
+      ]
+    },
+    {
+      "id": "L6",
+      "section": "introduction",
+      "role": "method",
+      "question": "Q1",
+      "purpose": "Explain pairing",
+      "links": [
+        "E5"
+      ],
+      "claims": [
+        "C4"
+      ]
+    },
+    {
+      "id": "L7",
+      "section": "introduction",
+      "role": "contribution",
+      "question": "Q1",
+      "purpose": "State bounded result",
+      "links": [
+        "K1"
+      ],
+      "claims": [
+        "C5"
+      ]
+    },
+    {
+      "id": "L8",
+      "section": "related",
+      "role": "comparison",
+      "question": "Q1",
+      "purpose": "Compare fixed and adaptive mechanisms",
+      "links": [
+        "G1"
+      ],
+      "claims": [
+        "C6"
+      ]
+    }
+  ],
+  "contributions": [
+    {
+      "id": "K1",
+      "question": "Q1",
+      "gap": "GAP1",
+      "method": [
+        "E5"
+      ],
+      "result": [
+        "E6"
+      ],
+      "claims": [
+        "C4",
+        "C5"
+      ],
+      "level": "finding",
+      "strength": "limited",
+      "safe_statement": "Errors were 4 and 3 ms in this setup",
+      "excluded_extensions": [
+        "Other setups or mechanisms"
+      ]
+    }
+  ]
+}
