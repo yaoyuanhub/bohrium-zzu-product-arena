@@ -1,0 +1,50 @@
+{
+  "source": "examples/source.txt",
+  "style": {
+    "genre": "Methods and interpretation",
+    "language": "English",
+    "audience": "instrumentation researchers"
+  },
+  "terms": [
+    {
+      "concept": "drift",
+      "preferred": "sensor drift",
+      "aliases": [
+        "sensor drifting"
+      ],
+      "source": "source.txt, sentence 2"
+    }
+  ],
+  "rows": [
+    {
+      "id": "P1.S1",
+      "before": "The signals was recorded at 5 kHz (Fig. 1).",
+      "after": "The signals were recorded at 5 kHz (Fig. 1).",
+      "types": [
+        "agreement"
+      ],
+      "reason": "signals 为复数，谓语改为 were。保留采样频率、图号及被动语态。",
+      "bindings": [
+        [
+          "at 5 kHz (Fig. 1)",
+          "at 5 kHz (Fig. 1)"
+        ]
+      ]
+    },
+    {
+      "id": "P1.S2",
+      "before": "This pattern may reflect sensor drift [2].",
+      "after": "This pattern may reflect sensor drift [2].",
+      "types": [
+        "keep"
+      ],
+      "reason": "may reflect 明确表示可能解释；术语与引文均与原稿一致。",
+      "bindings": [
+        [
+          "may reflect sensor drift [2]",
+          "may reflect sensor drift [2]"
+        ]
+      ]
+    }
+  ]
+}
