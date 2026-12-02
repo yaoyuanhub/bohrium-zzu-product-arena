@@ -1,0 +1,11 @@
+{
+  "case_id": "example-gw",
+  "output_contract": {
+    "case_id": "string",
+    "status": "string",
+    "sources": "array",
+    "claims": "array",
+    "uncertainty": "array",
+    "changes": "array"
+  }
+}
