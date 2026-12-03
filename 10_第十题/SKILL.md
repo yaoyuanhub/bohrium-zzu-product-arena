@@ -1,53 +1,50 @@
 ---
 name: tex-evidence-build
-description: 在给定科研材料和目标模板中起草、修改、迁移和编译可继续编辑的 LaTeX 稿件。用于公式、表格、引用、文稿或模板调整、编译报错及可重建交接。
+description: 用于依据科研原件起草、改写、校对、双语写作或迁移、编译可编辑 LaTeX 稿件，核对材料冲突、公式、表图、引文和跨章节修改，按给定模板与结果合同交付。
 ---
 
-# 科研 LaTeX 写作与编译 · 4.0
+# 科研 LaTeX 写作与编译 · 5.0.1
 
-你负责把本案指定的科研写作工作落实到实际文件，交回作者能读、能核、能继续修改的成果。Harbor 在 `/skills/weekly-skill` 安装本 Skill；脚本以 Python 3.8+ 调用。文档和示例中的科学材料仅供说明接口。
+先读 /input/case.json、task.md、environment/resources.yaml 和实际原件。S=/skills/weekly-skill；清单相对路径自清单目录解析。在 /app/work 处理，在 /app/output 留可编辑稿、实际合同所需产物和 result.json。遇限时先保留已完成部分。全案预算 900 秒、64 次请求、每次 16384 tokens（含推理）。
 
-## 1. 读案并定位工程
+## 先决定要写什么
 
-读 `/input/case.json`、题目附带的 `task.md`、实际材料和 `environment/resources.yaml`。资源清单里的相对文件从清单所在目录解析，预装程序按声明的镜像路径查找。以原件确定科研内容，以目标模板决定版式，以任务和原 `output_contract` 确定必交项、字段、类型、枚举和路径。新稿、校对、迁移、局部片段、双语产物各有交付范围。
+把写好正文和完成合同当作停止条件。已读到正确的表、已核完原件且仅有少量修改时，直接编辑并最终构建一次。多处传播确需定位才运行 verify。没有要求另写的报告保存在工作目录，无需为它们多轮改版。优先使用模板自带的可靠配方，并预留最终构建时间。
 
-在工作笔记给每项请求留一行“该做的事｜证据位置｜最终段落或对象｜牵连位置｜当前状态”。同一材料若含正文、修订数据和旧稿，辨明对象、日期、条件、勘误适用范围。材料之间的差异只有在口径相同时才构成冲突。底稿是 PDF 时查看原页、表头、图例与脚注，必要时渲染或 OCR 后对读；记录物理页或印刷页。
+用一句话确定读者读完要能回答的问题，找出合同要求的文件、语言、字段、格式和模板。确定原稿、素材、勘误、最终模板分别是哪一份。先打开最关键的原件；读表头、脚注、单位、图例及适用条件。只需改一句且依据清楚，直接写和复读。若多份材料相冲突、稿件很长或旧稿可能有错，用下面入口同时从任务和草稿抽线索。字段含原件页码或文本行号；发现 unreadable 或无命中要另开原件。检索排序仅帮助选读。来源和原稿分目录能避免旧稿排挤原件。
 
-把原工程复制到 `/app/work`。运行 `python3 "$S/scripts/build.py" inspect PROJECT`（`S=/skills/weekly-skill`）。结合原构建说明、根文件标记、类、候选标题和包含关系选对入口，区分正文、样例、可独编子稿和补充材料。新稿先在指定模板写出有依据的正文。改变公共宏、迁移模板、修编译或需要比较既有对象时，在原工程留一次基准；只改局部文字时，把时间留给成稿。
+    python3 "$S/scripts/manuscript.py" discover ORIGINALS --draft PROJECT --task task.md --report /app/work/passages.json
 
-## 2. 尽早写出可用稿
+默认把任务说明用于提问，排除材料目录根的 task.md、case.json 和显式 --task 文件的自命中。若任务本身给出了唯一原始观测值，可加 --include-brief 并标明该事实来自任务。
 
-在 `/app/output` 保存可编辑草稿并按原合同记真实状态。给各次构建不同的 `--record`，记录目录放在工程之外。有原稿就修改请求涉及的内容；只有片段和可用父稿就在父稿中验收；没有父稿则用临时包装试编，说明并入位置、所需类与宏、实际验证范围。论文正文保持指定语言、受众、体裁和作者术语。把来源、运行记录和待确认项放在合同允许的位置。
+先在原件独立读出正确对象、时点、组别、分母和单位，再审旧稿。来源有分歧时核签发人、修订范围、测量定义；只有同口径才能相减或比较。数据写“显示”，设计支持因果时才写“导致”。拆开并列论断，对每个引文打开对应原文，无法支持的外推要删、缩小或明确尚待验证。扫描页要实看表格/图页，记录页号。公式中把量、指标和约束写清，再检查换基准、零分母和有效位数。
 
-## 3. 按改动组合六个方向
+## 写出作者能用的正文
 
-| 何时打开 | 立即执行 |
+保留目标模板与作者术语。摘要围绕读者的决定写问题、方法、最重要的结果和适用边界；方法让人能重做；结果紧跟比较对象与定量差异；讨论只解释材料允许的范围。不同体裁按任务裁切。新稿先交可读草稿；修改旧稿保留无关文字。把核心更正沿摘要、方法、公式、表、图注、结论和双语版本传播。译稿逐项核术语、方向、单位、否定与限定。再从读者角度通读最终文件：关键问题能否从正文得到明确答案？是否把一个局部结果说成普遍结论？
+
+多文件或多轮实质修订时，把有争议的科学裁决和**每个受影响落点**记为短清单，用原件和实际成稿重读；可声明需消失的具体旧表述。新一轮先保护前一轮合同要求保留的版本。限定结论写清尚缺什么；确实未解决的事项标 open。格式、示例和复验见[决定记录与写作](references/decision-writing.md)。
+
+    python3 "$S/scripts/manuscript.py" verify decisions.json ORIGINALS PROJECT --report /app/work/decisions.checked.json
+
+## 按本案风险调用工具
+
+| 改动 | 操作和验收 |
 |---|---|
-| 主文件有竞争候选、加载宏包或改公共宏 | 读[源码与模板](references/project-template.md)，查首次定义和实际加载文件；从主稿核实目标章节与资产进入产物。 |
-| 改公式、符号、多行编号、定理或证明 | 读[公式与表格](references/math-tables.md)，从定义核条件、下标、分母、单位与推导；对读正文、源码、最终公式行。 |
-| 改表格、图、浮动体、摘要比较或派生值 | 按完整行名、组别、上/下层表头、单位和脚注锁定单元；核最终页边缘、续页与首次引用。用[数值定位规约](references/evidence.md)逐项对读或重算。 |
-| 移动标签、切换文献系统、改引文所挂分句 | 读[对象与文献](references/bindings.md)，分别验引用句→实际对象、文献键→书目→材料能支持的分句。 |
-| 迁入会议/期刊/学位模板、盲审、压缩或双语 | 按[源码与模板](references/project-template.md)列必填项及证据，改目标宏，在成稿检查相应页面。遇材料解释和论断范围问题看[编辑示例](references/editor-decisions.md)。 |
-| 编译报错、书目/术语表缺失、需要复现 | 读[构建与根因](references/repair.md)选对应配方；按[交接规则](references/delivery-checks.md)记录环境、轮次、产物和异常。 |
+| 多入口、公共宏、期刊模板、匿名或学位格式 | 用 build.py inspect PROJECT 定根文件；保留目标类、必填字段和字体。在成稿确认页首、匿名、双栏或附录。见[源码与模板](references/project-template.md)。 |
+| 多行公式、定理、上下标、推导或编号 | 用定义推一遍；读最终公式的断行、符号、编号及引用。见[公式与表格](references/math-tables.md)。 |
+| 合并表头、数值、图表和浮动体 | 选定组别与完整表头后重算；数值、百分点与相对增幅分别验。过宽时重构表头、列或浮动范围；打开最终页查看边缘、脚注与邻接正文。见[证据检查](references/evidence.md)。 |
+| 编号迁移、引文或文献后端 | 核句子指向正确对象，查引文挂接的分句与文献真实支持范围；有关键语义绑定才加 --bindings，有迁移比较才加 --baseline。见[对象与书目](references/bindings.md)。 |
+| 构建报错、数据依赖、特殊模板 | 走模板实际配方，核首个可解释根因与具体文件行号，使用真实发行版、后端、宏包、资产。见[修复与构建](references/repair.md)。 |
 
-每处核心更正沿实际依赖查一遍：摘要、正文、公式、表格、图注、结论、附件中谁还用了旧值或旧定义？先搁开草稿答案，在原件独立读出或重算，再核最终稿。相对变化与百分点差、实测与推导、适用组别、否定和因果强度要逐处一致。仅能确认部分时，完成确定部分，给出具体疑点及影响。
+    python3 "$S/scripts/build.py" build PROJECT --main main.tex --engine pdflatex --record /app/work/final-build
 
-## 4. 在指定模板构建并读成品
+用实际指定引擎；可选 --recipe latexmk 或 latexmk-ps。自定义构建保留原命令与同等记录。把本次生成的 PDF 与相应可编辑源码交付。开最终 PDF 检查难表、公式、引用、缺字及邻页。缺父稿可包装试编，但标明目标模板验证边界；缺专有类、字体或原始证据时仍交付可用部分，列恢复步骤与未解决项。
 
-典型直编命令如下，入口、引擎、路径和记录目录随案例替换。
+## 按真实合同发布
 
-    python3 "$S/scripts/build.py" build /app/output/manuscript --main main.tex --engine pdflatex --record /app/work/final-build
+原样保留 case_id 和合同字段。按要求给作者可定位的来源、修改记录、限制和复建方式。先写同目录候选 JSON，通过下面的检查再发布。字段路径、状态枚举随案；有决定报告时追加 --decision-report REPORT --sources ORIGINALS，有多份必核事实报告时重复 --facts-report。普通文稿没有这些报告时可直接按合同交付。核读 review 行及尚待人工检查的项目。
 
-模板要求 latexmk 时选 `--recipe latexmk`；经 latex/dvips/ps2pdf 时选 `--recipe latexmk-ps`。先读清模板原生配置。作者另有自定义入口或预处理，按随稿配置在工作副本运行并留同等证据。复杂项目先查最能解释连续报错的根因和原定义，做最小修改，再对比新旧诊断。重复无进展，保存源码、所缺文件/工具和可恢复步骤。
+    python3 "$S/scripts/check_result.py" /input/case.json /app/output/result.next.json --project manuscript --path-field /main --final-pdf manuscript.pdf --build-record /app/work/final-build/build.json --report /app/work/contract.json --publish-as result.json
 
-迁移或重排时传 `--baseline /app/work/original-build/build.json`，有重要对象再按[对象规约](references/bindings.md)传 `--bindings FILE`。核本次加载的子章、书目、索引、实际日志和 PDF。打开最终页复核变动对象与邻页；碰到合并表头、上下标、双栏边缘、缺字等视觉问题要渲染看页。检查文献支持的分句、意见未决的地方和必填声明。把真实 PDF 从构建报告的 `pdf` 路径复制到合同指定位置。
-
-## 5. 交付与恢复
-
-完整交付包括作者能维护的源文件、所需素材、目标模板和书目，按来源许可及模板依赖安排文件；成品、来源和修改落点、复建命令及边界按原合同给出。把每项尚未解决的问题分为材料缺失、解释待确认或运行失败，说明已可用部分及下一项具体输入。预算为 900 秒、64 次模型请求，单次响应最多 16,384 tokens（含推理）；按本案实际构建耗时为最终构建和开页留时间。
-
-以同目录的候选 JSON 写完再发布。示例中 `/main` 是指向成稿路径的 JSON Pointer，须换成合同中实际路径字段。提交给校验器的事实报告只选本案必核项。检查日志标出的 `review`，保留有依据的人工复核与限制。
-
-    python3 "$S/scripts/check_result.py" /input/case.json /app/output/result.next.json --path-field /main --final-pdf manuscript.pdf --project manuscript --build-record /app/work/final-build/build.json --report /app/work/contract-check.json --publish-as result.json
-
-最小输入、完整调用、示意输出见[使用示例](example/USAGE.md)。运行依赖、适用范围、维护及公开方法出处见[使用与维护](references/use.md)。
+[最小运行示例](example/USAGE.md) · [环境与维护](references/use.md) · [交接检查](references/delivery-checks.md)

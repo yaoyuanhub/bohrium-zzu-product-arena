@@ -8,6 +8,8 @@
     WORK="$(mktemp -d)"
     OUT="$(mktemp -d)"
     cp -R project "$OUT/manuscript"
+    python3 "$S/scripts/manuscript.py" discover source --draft "$OUT/manuscript" --query "Cooling reference and test" --report "$WORK/passages.json"
+    python3 "$S/scripts/manuscript.py" verify decisions.json source "$OUT/manuscript" --report "$WORK/decisions.json"
     python3 "$S/scripts/build.py" inspect "$OUT/manuscript"
     python3 "$S/scripts/build.py" build "$OUT/manuscript" --main main.tex --engine pdflatex --bindings bindings.json --record "$WORK/final"
     python3 "$S/scripts/check_facts.py" checks-grid.json source "$OUT/manuscript" "$WORK/grid.json"
@@ -18,7 +20,7 @@
 打开并检查 PDF 的两个表、公式及文献。核对 build.json、三份数值记录和成品后再根据真实结果填写 result.next.json。若本例所有必查项通过，可从随附的示意文件起步：
 
     cp result.illustrative.json "$OUT/result.next.json"
-    python3 "$S/scripts/check_result.py" case.json "$OUT/result.next.json" --path-field /main --path-field /pdf --final-pdf manuscript.pdf --project manuscript --build-record "$WORK/final/build.json" --facts-report "$WORK/grid.json" --report "$WORK/contract.json" --publish-as result.json
+    python3 "$S/scripts/check_result.py" case.json "$OUT/result.next.json" --path-field /main --path-field /pdf --final-pdf manuscript.pdf --project manuscript --build-record "$WORK/final/build.json" --facts-report "$WORK/grid.json" --facts-report "$WORK/delta.json" --facts-report "$WORK/readings.json" --decision-report "$WORK/decisions.json" --sources source --report "$WORK/contract.json" --publish-as result.json
 
 示意输出：最终 case_id 为 illustration-calibration，main 指向 manuscript/main.tex，pdf 指向 manuscript.pdf；构建报告显示实际工具、轮次、页码/标签和源稿指纹。checks-grid 的三个检查应得到 match，包括降温组 (12.50−10.00)/10.00 = 25.0%。纯字面值与差值核验分别读取另外两份报告。没有 jsonschema 或 pdfinfo 时交付检查提示需人工核验的部分。正式运行按各案合同写真实状态和证据。
 

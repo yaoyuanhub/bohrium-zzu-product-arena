@@ -1,0 +1,26 @@
+[
+  {
+    "id": "cooling-change",
+    "issue": "Which subgroup is compared?",
+    "decision": "Use the cooling reference as denominator for the cooling comparison.",
+    "state": "resolved",
+    "evidence": [
+      {
+        "file": "groups.csv",
+        "quote": "Metric,Reference,Test,Reference,Test\nSignal (mV),10.00,12.50,20.00,22.00",
+        "role": "supports"
+      }
+    ],
+    "targets": [
+      {
+        "file": "sections/groups.tex",
+        "quote": "For cooling, the test signal increased by 25.0\\% relative to its reference."
+      }
+    ],
+    "stale": [
+      {
+        "quote": "For cooling, the test signal increased by 10.0"
+      }
+    ]
+  }
+]

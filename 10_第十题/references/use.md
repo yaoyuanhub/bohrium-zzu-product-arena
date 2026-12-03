@@ -1,4 +1,6 @@
-# 调用、依赖与维护 · 4.0.0
+# 调用、依赖与维护 · 5.0.1
+
+V5 的离线材料检索与定位用标准库。PDF 文本优先用已安装的 PyMuPDF（fitz），回退到 PATH 的 pdftotext；图像页需按原件读图或另用可用 OCR。源文件用 UTF-8；不支持的文件会列在 unreadable。无需在线模型、数据库或下载组件。新增检索和核验方法见[决定记录](decision-writing.md)，最小数据见 example/decisions.json。适合源码和原件可用的写作；无法自动判定引文蕴含、来源权威或跨语言等价。方法参考 [SciFact](https://aclanthology.org/2020.emnlp-main.609/)、[RARR](https://aclanthology.org/2023.acl-long.910/) 和 [ALCE](https://aclanthology.org/2023.emnlp-main.398/)。
 
 将 UTF-8 Skill 目录按原结构安装；Harbor 的入口为 /skills/weekly-skill/SKILL.md，在 /app/work 工作、/app/output 交付。普通环境可从任意工作目录用 Python 3.8+ 调用 scripts 下各入口的 --help。Python 脚本使用标准库；JSON Schema 完整校验使用可选 jsonschema，PDF 结构检查使用可选 pdfinfo。编译使用案例指定并实际可用的 TeX 发行版、文献后端、宏包、字体与图件。参考资料只供开发和维护，正式运行使用本包与案例提供的工具资源。
 

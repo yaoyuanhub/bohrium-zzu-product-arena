@@ -95,7 +95,9 @@ def main():
     cli.add_argument("--build-record", type=Path, help="final build.json")
     cli.add_argument("--final-pdf", help="PDF claimed as the build result, relative to output")
     cli.add_argument("--project", help="delivered project directory relative to output; use with build record")
-    cli.add_argument("--facts-report", type=Path)
+    cli.add_argument("--facts-report", type=Path, action="append", default=[])
+    cli.add_argument("--decision-report", type=Path, help="verified manuscript decisions")
+    cli.add_argument("--sources", type=Path, help="originals used by the decision report")
     cli.add_argument("--publish-as", help="atomically rename the checked candidate within its output directory")
     cli.add_argument("--status-field", default="/status")
     cli.add_argument("--complete-status", action="append", help="case-specific value meaning complete")
@@ -161,6 +163,10 @@ def main():
         complete = status in (args.complete_status or ["ok", "completed", "complete", "success"])
         if args.build_record:
             build = decode(args.build_record)
+            wrong = [str(row.get("key", "?")) for row in build.get("bindings", [])
+                     if row.get("status") == "mismatch"]
+            if wrong and complete:
+                errors.append("complete status conflicts with binding mismatch: " + ", ".join(wrong))
             if complete and (build["status"] == "failed" or not build.get("converged")):
                 errors.append("complete status conflicts with final build record")
             if build.get("status") == "review":
@@ -182,11 +188,31 @@ def main():
                         errors.append("built source missing or changed: " + rel)
         elif args.final_pdf or args.project:
             manual.append("Supply final build.json to bind delivery to its source and PDF")
-        if args.facts_report and not decode(args.facts_report)["all_matched"]:
-            if complete:
-                errors.append("complete status conflicts with unresolved required fact checks")
-            else:
-                manual.append("Confirm fact exceptions are recorded in the case result")
+        for fact in args.facts_report:
+            if not decode(fact)["all_matched"]:
+                (errors if complete else manual).append("unresolved required facts: " + fact.name)
+        if args.decision_report:
+            from manuscript import inside
+            decision = decode(args.decision_report)
+            problems = []
+            if not args.project or not args.sources:
+                raise ValueError("decision verification requires --project and --sources")
+            project = base if args.project == "." else inside(base, args.project)
+            if (decision.get("format") != "manuscript-decisions-1"
+                    or decision.get("complete_allowed") is not True or not decision.get("items")
+                    or not decision.get("target_hashes") or not decision.get("source_hashes")):
+                problems.append("open or unverified manuscript decisions")
+            for key, root in (("target_hashes", project), ("source_hashes", args.sources.resolve())):
+                for name, expected in decision.get(key, {}).items():
+                    path = inside(root, name)
+                    if not path.is_file() or file_hash(path) != expected:
+                        problems.append("changed since decision verification: " + name)
+            if decision.get("tex_inventory") is not None:
+                current = sorted(p.relative_to(project).as_posix() for p in project.rglob("*")
+                                 if p.is_file() and p.suffix.lower() in (".tex", ".ltx"))
+                if current != decision["tex_inventory"]:
+                    problems.append("manuscript file set changed; repeat stale-text check")
+            (errors if complete else manual).extend(problems)
         if not names:
             manual.append("No artifact paths supplied for checking")
     except Exception as exc:
