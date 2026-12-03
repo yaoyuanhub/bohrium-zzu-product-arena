@@ -1,0 +1,132 @@
+{
+  "index.tsv": [
+    [
+      "setup",
+      "run.txt",
+      "L1-L2"
+    ],
+    [
+      "t1",
+      "timing.csv",
+      "L2"
+    ],
+    [
+      "t2",
+      "timing.csv",
+      "L3"
+    ],
+    [
+      "header",
+      "timing.csv",
+      "L1"
+    ]
+  ],
+  "revision.tsv": [
+    [
+      "id",
+      "kind",
+      "depends_on",
+      "scope",
+      "location"
+    ],
+    [
+      "primary_rule",
+      "source",
+      "",
+      "主要指标分析集",
+      "示意主表，纳入条件"
+    ],
+    [
+      "primary_n",
+      "fact",
+      "primary_rule",
+      "主要指标分母",
+      "主表，主要指标 n"
+    ],
+    [
+      "primary_text",
+      "claim",
+      "primary_n",
+      "中文主要指标",
+      "第 2 节第 1 句"
+    ],
+    [
+      "secondary_rule",
+      "source",
+      "",
+      "次要指标排除规则",
+      "示意补表 S2，脚注 b 勘误"
+    ],
+    [
+      "measurements",
+      "source",
+      "",
+      "次要指标逐对象记录",
+      "采集记录的次要指标列，须核实覆盖范围"
+    ],
+    [
+      "secondary_n",
+      "fact",
+      "secondary_rule measurements",
+      "次要指标分母",
+      "补表 S2，次要指标 n"
+    ],
+    [
+      "secondary_zh",
+      "claim",
+      "secondary_n",
+      "中文次要指标",
+      "第 2 节第 2 句"
+    ],
+    [
+      "secondary_en",
+      "claim",
+      "secondary_n",
+      "英文次要指标",
+      "Section 2 sentence 2"
+    ],
+    [
+      "secondary_table",
+      "claim",
+      "secondary_n",
+      "次要指标表项",
+      "校样表 1，次要指标列的 n"
+    ],
+    [
+      "recompute",
+      "gap",
+      "secondary_rule measurements",
+      "次要指标重算",
+      "作者待补，排除后个体记录"
+    ]
+  ],
+  "input/timing.csv": [
+    [
+      "run",
+      "group",
+      "elapsed_s"
+    ],
+    [
+      "Q2",
+      "serial",
+      "15"
+    ],
+    [
+      "Q2",
+      "parallel",
+      "9"
+    ]
+  ],
+  "input/figure-index.tsv": [
+    [
+      "target",
+      "role",
+      "run"
+    ],
+    [
+      "表 3",
+      "main",
+      "R17"
+    ]
+  ]
+}

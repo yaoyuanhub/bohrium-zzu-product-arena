@@ -1,5 +1,7 @@
 # 数值属于哪次实验
 
+工具演示使用随包的 JSON 表格资源。从 Skill 根目录执行 `python3 examples/prepare_tables.py /app/work/q09-demo`，将示意数据写入新的工作目录。下文命令使用该目录；本地调用时可换成自己的可写路径。生产案例直接读取案例原件。
+
 正式结果引用多个运行、先导数据、缓存或同名产物时，从两个不同问题开始。① 由给定的正式图表、任务或归档清单确定“要解释的是谁”。② 由测量所在的原始记录确定“这个数是谁产生的”。只有两者能连接，才在稿件中承担相应的归属。材料直接给出二者时可一次读完。证据为扫描图表、自然语言或仪器台账时，同样按这两个问题返回原件核对并记录位置。
 
 ## 可执行示例
@@ -7,7 +9,7 @@
 在 Skill 根目录运行：
 
 ```sh
-python3 scripts/evidence.py audit examples/input examples/attribution.json examples/attribution.md
+python3 scripts/evidence.py audit /app/work/q09-demo/input /app/work/q09-demo/attribution.json /app/work/q09-demo/attribution.md
 ```
 
 示意稿写“表 3 所列主实验的电压为 5 mV”。产物清单中表 3 对应 R17，采集记录的第 2 行也属于 R17。同文件第 1 行记载先导实验，读数同样为 5 mV。将账本复制到工作区，把第一个来源的 `at` 改为 `L1`，保留只含 `voltage=5 mV` 的短摘录，仍会检出归属冲突。若仅看到 `run=R17` 的测量而找不到表 3 的产物清单，就只能写“R17 的记录为 5 mV；该记录与表 3 的对应关系待核”。若任务只要求记录读数，直接交付这一已核实事实。

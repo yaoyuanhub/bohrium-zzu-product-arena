@@ -16,12 +16,12 @@
       "text": "Q2 运行的 serial 组使用 2 个工作进程，parallel 组使用 6 个工作进程，两组各处理 120 个任务。",
       "sources": [
         {
-          "file": "run.log",
+          "file": "run.txt",
           "at": "L1",
           "quote": "stage=bench run=Q2 group=serial effective_workers=2 tasks=120"
         },
         {
-          "file": "run.log",
+          "file": "run.txt",
           "at": "L2",
           "quote": "stage=bench run=Q2 group=parallel effective_workers=6 tasks=120"
         }

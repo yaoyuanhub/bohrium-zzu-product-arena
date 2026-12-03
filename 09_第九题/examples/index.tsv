@@ -1,4 +1,0 @@
-setup	run.log	L1-L2
-t1	timing.csv	L2
-t2	timing.csv	L3
-header	timing.csv	L1

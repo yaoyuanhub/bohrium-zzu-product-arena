@@ -1,22 +1,24 @@
 # 证据工具与本地微例
 
+工具演示使用随包的 JSON 表格资源。从 Skill 根目录执行 `python3 examples/prepare_tables.py /app/work/q09-demo`，将示意数据写入新的工作目录。下文命令使用该目录；本地调用时可换成自己的可写路径。生产案例直接读取案例原件。
+
 **同一数值、不同实验。** 默认审计同时读取完整定位记录。可选的 claim.target_ref 把主张与独立、可定位的目标产物清单相连。见[运行归属、示例与退出状态](attribution.md)。
 
 **同数字、不同单位。** 可选的 `quantities` 项逐一检查正文和证据中的数值与紧邻单位，按量纲归一后比较。可运行：
 
 ~~~sh
-python3 scripts/evidence.py audit examples/input examples/quantity.json examples/quantity.md
+python3 scripts/evidence.py audit /app/work/q09-demo/input /app/work/q09-demo/quantity.json /app/work/q09-demo/quantity.md
 ~~~
 
 账本中 written、written_unit 对应正文，source、source_unit 对应 ref 的摘录，phrase 指定正文适用短语，requires 指定源侧组别或阶段。示例为 5 ms 对 0.005 s。复制示例后若把正文与账本的正文单位同时改为 s，会报告归一后的量值不符。可用时间、长度、频率和电压的常见 SI 符号，完整列表见脚本 UNIT_SCALES。表头与数值分开、复合单位、温标偏移、模糊 OCR、区间、百分比与百分点均回到原始定义核对。比较的是已绑定标量；同量纲的两个不同参数仍需核实其含义和作用对象。
 
-从本 Skill 根目录运行。Python 3.8+，无需安装依赖。示例材料为人工构造的队列回放记录，完整输入在 `examples/input`，调用请求为“使用同批次计时撰写方法与对照段，给出绝对时间差与复现限制”。`examples/example.md` 为示意输出，`examples/ledger.json` 为可执行证据映射。两个输出仅说明用法。评测时 Agent 使用每例实际输入，按该例契约组织结果。
+从本 Skill 根目录运行。Python 3.8+，无需安装依赖。示例材料为人工构造的队列回放记录，示意表格保存在 `examples/tables.json`，日志在 `examples/input`，调用请求为“使用同批次计时撰写方法与对照段，给出绝对时间差与复现限制”。`examples/example.md` 为示意输出，`examples/ledger.json` 为可执行证据映射。两个输出仅说明用法。评测时 Agent 使用每例实际输入，按该例契约组织结果。
 
 ~~~sh
-python3 scripts/evidence.py read examples/input/run.log --find Q2
-python3 scripts/evidence.py align examples/input/run.log --key effective_workers
-python3 scripts/evidence.py read examples/input/timing.csv --at R3C3
-python3 scripts/evidence.py audit examples/input examples/ledger.json examples/example.md
+python3 scripts/evidence.py read /app/work/q09-demo/input/run.txt --find Q2
+python3 scripts/evidence.py align /app/work/q09-demo/input/run.txt --key effective_workers
+python3 scripts/evidence.py read /app/work/q09-demo/input/timing.csv --at R3C3
+python3 scripts/evidence.py audit /app/work/q09-demo/input /app/work/q09-demo/ledger.json /app/work/q09-demo/example.md
 ~~~
 
 示例正常输出为 `status=checked`，errors 与 needs_review 都为空。复制稿件，将“少用 6 s”改为“少用 8 s”，用副本运行 audit，应定位到时间差的稿件原句。如果同时修改账本原句及 written 并保留原表，算术复核仍会失败。另可把 parallel 工作进程的来源改为先导行，保持正式运行的 requires，检查工具能否提示运行号或组别不符。

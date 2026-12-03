@@ -1,11 +1,13 @@
 # 从表格复算，从草稿生成证据映射
 
+工具演示使用随包的 JSON 表格资源。从 Skill 根目录执行 `python3 examples/prepare_tables.py /app/work/q09-demo`，将示意数据写入新的工作目录。下文命令使用该目录；本地调用时可换成自己的可写路径。生产案例直接读取案例原件。
+
 均使用 Python 3.8+ 标准库。在本 Skill 根目录可复制以下两项演示。
 
 ## 同一单位的两次测量
 
 ~~~sh
-python3 scripts/paired.py examples/input/timing.csv --id run --group group --value elapsed_s --left serial --right parallel
+python3 scripts/paired.py /app/work/q09-demo/input/timing.csv --id run --group group --value elapsed_s --left serial --right parallel
 ~~~
 
 读完整表头与纳入规则后使用。左、右组必须有相同的实验单位和量纲。示例按 run 配对，Q2 两侧来自表的 R2、R3，右减左为 −6 s，绝对差为 6 s，相对组均值变化为 −40%。仅一对，不能估计运行间变异。论文若用“节省的时间”作正值，应在正文说明方向。
@@ -15,7 +17,7 @@ python3 scripts/paired.py examples/input/timing.csv --id run --group group --val
 ## 只抄一次正文和来源
 
 ~~~sh
-python3 scripts/bind.py examples/input examples/index.tsv examples/marked.md
+python3 scripts/bind.py /app/work/q09-demo/input /app/work/q09-demo/index.tsv /app/work/q09-demo/marked.md
 ~~~
 
 工作索引为无表头的 UTF-8 TSV，三列依次为短编号、相对输入根的文件、定位。支持 L8、L8-L10、R3C5、J/runs/0/seed 等地址。标记草稿在需要核对的一段文字前写 {{#}}，后写 {{@编号1,编号2}}；并排的片段可表达不同证据范围。成功时，输出 JSON 的 article 是编辑稿，claims 保存原句、Unicode 字符起止偏移（从 0 起、右端不含）及编号，sources 为逐字摘录目录。可一次写入工作区后组装结果：
@@ -29,7 +31,7 @@ python3 /skills/weekly-skill/scripts/bind.py /input /app/work/index.tsv /app/wor
 先在人能读懂的范围内认定究竟改了哪件事实，例如“补表 S2 次要指标的排除规则”。主要指标和次要指标分别登记，即使都来自同一个 PDF。若勘误只改了一行，就以该行或对应事实为起点。覆盖多个地方时再用以下命令找齐登记过的下游位置：
 
 ```sh
-python3 scripts/impact.py examples/revision.tsv --changed secondary_rule
+python3 scripts/impact.py /app/work/q09-demo/revision.tsv --changed secondary_rule
 ```
 
 登记表是 UTF-8 TSV，五列表头为 `id`、`kind`、`depends_on`、`scope`、`location`。每行的 id 唯一且不含空白；kind 为 source、fact、claim 或 gap；depends_on 使用以空格分隔的上游 id，原始来源可为空；scope 标明指标/对象/阶段；location 给出原件或输出位置。派生分母和估计值可以登记为 fact 并依赖其他事实。中英文段落、参数表可分别登记为 claim。先确认实际依赖，再填入登记表。

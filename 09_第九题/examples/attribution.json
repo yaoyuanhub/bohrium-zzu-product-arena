@@ -5,7 +5,7 @@
       "text": "表 3 所列主实验的电压为 5 mV。",
       "sources": [
         {
-          "file": "measurement.log",
+          "file": "measurement.txt",
           "at": "L2",
           "quote": "voltage=5 mV"
         },

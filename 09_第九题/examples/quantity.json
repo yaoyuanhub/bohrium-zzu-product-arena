@@ -5,7 +5,7 @@
       "text": "T 运行的测量曝光时间为 5 ms。",
       "sources": [
         {
-          "file": "timer.log",
+          "file": "timer.txt",
           "at": "L1",
           "quote": "run=T stage=measure exposure=0.005 s"
         }
