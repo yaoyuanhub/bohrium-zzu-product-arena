@@ -1,0 +1,11 @@
+{
+  "case_id": "illustration-calibration",
+  "status": "complete",
+  "main": "manuscript/main.tex",
+  "pdf": "manuscript.pdf",
+  "source_notes": [
+    "示意输出。readings.csv 的 Forward/Reverse 两行对应 sections/results.tex 的表与差值公式。",
+    "groups.csv 的 Cooling→Test 与 Cooling→Reference 对应 sections/groups.tex 的前两列及变化率句；需由本次实际运行核实。"
+  ],
+  "limits": []
+}

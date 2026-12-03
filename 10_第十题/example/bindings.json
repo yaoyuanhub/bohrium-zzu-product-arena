@@ -1,0 +1,31 @@
+[
+  {
+    "key": "tab:readings",
+    "kind": "table",
+    "identity_contains": "Illustrative readings in millivolts",
+    "call_file": "sections/results.tex",
+    "call_contains": "contains the two readings"
+  },
+  {
+    "key": "tab:groups",
+    "kind": "table",
+    "identity_contains": "Grouped readings by thermal condition",
+    "call_contains": "distinguishes cooling from heating"
+  },
+  {
+    "key": "eq:delta",
+    "kind": "equation",
+    "identity_contains": "\\DeltaV=",
+    "call_contains": "the forward channel as the minuend"
+  },
+  {
+    "type": "citation",
+    "key": "fixture",
+    "call_file": "main.tex",
+    "call_contains": "processing note",
+    "metadata": {
+      "title": "Illustrative procedure created for this local example",
+      "year": "2026"
+    }
+  }
+]

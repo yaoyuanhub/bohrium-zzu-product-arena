@@ -1,0 +1,3 @@
+Channel,Cooling,,Heating,
+Metric,Reference,Test,Reference,Test
+Signal (mV),10.00,12.50,20.00,22.00

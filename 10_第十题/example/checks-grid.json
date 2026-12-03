@@ -1,0 +1,191 @@
+[
+  {
+    "id": "heat-reference",
+    "source": {
+      "file": "groups.csv",
+      "grid": {
+        "separator": ",",
+        "headers": [
+          {
+            "anchor": "Channel,",
+            "fill_right": true
+          },
+          {
+            "anchor": "Metric,"
+          }
+        ],
+        "column_path": [
+          "Heating",
+          "Reference"
+        ],
+        "row_keys": [
+          {
+            "column": 1,
+            "is": "Signal (mV)"
+          }
+        ]
+      }
+    },
+    "target": {
+      "file": "sections/groups.tex",
+      "grid": {
+        "separator": "&",
+        "start": "\\begin{tabular}",
+        "end": "\\end{tabular}",
+        "headers": [
+          {
+            "anchor": "Channel &"
+          },
+          {
+            "anchor": "Metric &"
+          }
+        ],
+        "column_path": [
+          "Heating",
+          "Reference"
+        ],
+        "row_keys": [
+          {
+            "column": 1,
+            "is": "Signal (mV)"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "cool-test",
+    "source": {
+      "file": "groups.csv",
+      "grid": {
+        "separator": ",",
+        "headers": [
+          {
+            "anchor": "Channel,",
+            "fill_right": true
+          },
+          {
+            "anchor": "Metric,"
+          }
+        ],
+        "column_path": [
+          "Cooling",
+          "Test"
+        ],
+        "row_keys": [
+          {
+            "column": 1,
+            "is": "Signal (mV)"
+          }
+        ]
+      }
+    },
+    "target": {
+      "file": "sections/groups.tex",
+      "grid": {
+        "separator": "&",
+        "start": "\\begin{tabular}",
+        "end": "\\end{tabular}",
+        "headers": [
+          {
+            "anchor": "Channel &"
+          },
+          {
+            "anchor": "Metric &"
+          }
+        ],
+        "column_path": [
+          "Cooling",
+          "Test"
+        ],
+        "row_keys": [
+          {
+            "column": 1,
+            "is": "Signal (mV)"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "cooling-relative-increase",
+    "definition": "Percent increase is the cooling test minus cooling reference, divided by cooling reference.",
+    "unit": "%",
+    "source_unit": "mV",
+    "unit_source": {
+      "file": "groups.csv",
+      "anchor": "Signal (mV)",
+      "literal": "mV"
+    },
+    "rounding": "half_even",
+    "places": 1,
+    "fixed_places": true,
+    "denominator": "base",
+    "operands": {
+      "test": {
+        "file": "groups.csv",
+        "grid": {
+          "separator": ",",
+          "headers": [
+            {
+              "anchor": "Channel,",
+              "fill_right": true
+            },
+            {
+              "anchor": "Metric,"
+            }
+          ],
+          "column_path": [
+            "Cooling",
+            "Test"
+          ],
+          "row_keys": [
+            {
+              "column": 1,
+              "is": "Signal (mV)"
+            }
+          ]
+        }
+      },
+      "base": {
+        "file": "groups.csv",
+        "grid": {
+          "separator": ",",
+          "headers": [
+            {
+              "anchor": "Channel,",
+              "fill_right": true
+            },
+            {
+              "anchor": "Metric,"
+            }
+          ],
+          "column_path": [
+            "Cooling",
+            "Reference"
+          ],
+          "row_keys": [
+            {
+              "column": 1,
+              "is": "Signal (mV)"
+            }
+          ]
+        }
+      }
+    },
+    "expression": [
+      "percent",
+      [
+        "difference",
+        "test",
+        "base"
+      ],
+      "base"
+    ],
+    "target": {
+      "file": "sections/groups.tex",
+      "anchor": "the test signal increased",
+      "literal": "25.0"
+    }
+  }
+]
