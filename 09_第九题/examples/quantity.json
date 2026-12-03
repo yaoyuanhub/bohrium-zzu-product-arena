@@ -1,0 +1,30 @@
+{
+  "claims": [
+    {
+      "id": "exposure",
+      "text": "T 运行的测量曝光时间为 5 ms。",
+      "sources": [
+        {
+          "file": "timer.log",
+          "at": "L1",
+          "quote": "run=T stage=measure exposure=0.005 s"
+        }
+      ],
+      "quantities": [
+        {
+          "written": "5",
+          "written_unit": "ms",
+          "source": "0.005",
+          "source_unit": "s",
+          "ref": 1,
+          "phrase": "曝光时间为 5 ms",
+          "requires": [
+            "run=T",
+            "stage=measure",
+            "exposure="
+          ]
+        }
+      ]
+    }
+  ]
+}

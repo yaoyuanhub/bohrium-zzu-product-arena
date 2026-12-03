@@ -1,0 +1,30 @@
+{
+  "claims": [
+    {
+      "id": "table3-voltage",
+      "text": "表 3 所列主实验的电压为 5 mV。",
+      "sources": [
+        {
+          "file": "measurement.log",
+          "at": "L2",
+          "quote": "voltage=5 mV"
+        },
+        {
+          "file": "figure-index.tsv",
+          "at": "R2C3",
+          "quote": "R17"
+        }
+      ],
+      "target_ref": 2,
+      "quantities": [
+        {
+          "written": "5",
+          "written_unit": "mV",
+          "source": "5",
+          "source_unit": "mV",
+          "ref": 1
+        }
+      ]
+    }
+  ]
+}

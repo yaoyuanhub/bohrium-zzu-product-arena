@@ -1,0 +1,155 @@
+{
+  "claims": [
+    {
+      "id": "operation",
+      "text": "队列回放读取同一份任务清单，依次分发任务，以整批处理完成为计时终点。",
+      "sources": [
+        {
+          "file": "notes.md",
+          "at": "L1",
+          "quote": "队列回放先加载同一份任务清单，再按清单顺序分发，最后记录整批完成的墙钟时间。"
+        }
+      ]
+    },
+    {
+      "id": "worker-counts",
+      "text": "Q2 运行的 serial 组使用 2 个工作进程，parallel 组使用 6 个工作进程，两组各处理 120 个任务。",
+      "sources": [
+        {
+          "file": "run.log",
+          "at": "L1",
+          "quote": "stage=bench run=Q2 group=serial effective_workers=2 tasks=120"
+        },
+        {
+          "file": "run.log",
+          "at": "L2",
+          "quote": "stage=bench run=Q2 group=parallel effective_workers=6 tasks=120"
+        }
+      ],
+      "scope": [
+        {
+          "written": "serial",
+          "source": "group=serial",
+          "ref": 1
+        },
+        {
+          "written": "parallel",
+          "source": "group=parallel",
+          "ref": 2
+        }
+      ],
+      "numbers": [
+        {
+          "written": "2",
+          "phrase": "serial 组使用 2 个工作进程",
+          "source": "2",
+          "ref": 1,
+          "requires": [
+            "run=Q2",
+            "group=serial",
+            "effective_workers=2"
+          ]
+        },
+        {
+          "written": "6",
+          "source": "6",
+          "phrase": "parallel 组使用 6 个工作进程",
+          "ref": 2,
+          "requires": [
+            "run=Q2",
+            "group=parallel",
+            "effective_workers=6"
+          ]
+        },
+        {
+          "written": "120",
+          "source": "120",
+          "ref": 1,
+          "requires": [
+            "run=Q2",
+            "tasks=120"
+          ]
+        },
+        {
+          "written": "120",
+          "source": "120",
+          "ref": 2,
+          "requires": [
+            "run=Q2",
+            "tasks=120"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "elapsed",
+      "text": "Q2 运行的两组耗时依次为 15 s 和 9 s，同一清单下后者少用 6 s。",
+      "sources": [
+        {
+          "file": "timing.csv",
+          "at": "R2C3",
+          "quote": "15"
+        },
+        {
+          "file": "timing.csv",
+          "at": "R3C3",
+          "quote": "9"
+        },
+        {
+          "file": "timing.csv",
+          "at": "L2",
+          "quote": "Q2,serial,15"
+        },
+        {
+          "file": "timing.csv",
+          "at": "L3",
+          "quote": "Q2,parallel,9"
+        },
+        {
+          "file": "timing.csv",
+          "at": "R1C3",
+          "quote": "elapsed_s"
+        }
+      ],
+      "numbers": [
+        {
+          "written": "15",
+          "source": "15",
+          "ref": 1
+        },
+        {
+          "written": "9",
+          "source": "9",
+          "ref": 2
+        }
+      ],
+      "derived": [
+        {
+          "written": "6",
+          "op": "difference",
+          "operands": [
+            {
+              "source": "15",
+              "ref": 1
+            },
+            {
+              "source": "9",
+              "ref": 2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "replicates",
+      "text": "每组只有一次整批计时，这一差值描述本次回放，尚不能估计多次运行的波动。",
+      "sources": [
+        {
+          "file": "notes.md",
+          "at": "L2",
+          "quote": "每组仅有一次整批计时。"
+        }
+      ]
+    }
+  ]
+}
