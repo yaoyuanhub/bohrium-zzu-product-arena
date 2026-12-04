@@ -153,10 +153,11 @@ def check_value(cid, binding, span, refs, anchors, errors):
             if not isinstance(label, str) or not label.strip() or norm(label) not in phrase:
                 errors.append("%s: value group %r absent from %s phrase: %s" % (cid, label, side, phrase))
 
-def clean_draft(text):
+def clean_draft(text, locations=None):
     pieces, spans = [], {}
     active = None
     cursor = 0
+    removed = 0
     for mark in MARKER.finditer(text):
         piece = text[cursor:mark.start()]
         if "⟦" in piece or "⟧" in piece:
@@ -167,11 +168,14 @@ def clean_draft(text):
             if not active or not piece.strip():
                 raise ValueError("empty span or closing mark without a claim")
             spans[active] = piece
+            if locations is not None:
+                locations[active] = cursor - removed
             active = None
         else:
             if active or token in spans or not IDENTIFIER.fullmatch(token):
                 raise ValueError("invalid, nested or repeated claim: " + token)
             active = token
+        removed += mark.end() - mark.start()
         cursor = mark.end()
     tail = text[cursor:]
     if active or "⟦" in tail or "⟧" in tail:
