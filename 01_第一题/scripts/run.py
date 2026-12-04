@@ -16,7 +16,7 @@ from values import query
 from pages import available_ocr, fallback_page, fitz, native_page, poppler_pages
 from reflow import document_views, passage_matches
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 
 
 def digest(path):

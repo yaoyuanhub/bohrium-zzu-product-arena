@@ -167,6 +167,29 @@ def word_rows(page):
     return result
 
 
+def shared_table_gaps(first, rows, has_headers, width, is_number):
+    """Find separators supported by independently complete rows, retaining the evidence."""
+    count = len(first)
+    base_x = [box[0] for box,_ in first]
+    usable = []
+    for y,row in rows:
+        if (len(row)==count and row and not FOOTNOTE.match(row[0][1]) and
+                any(is_number(text) for _,text in row[1:]) and
+                all(abs(pair[0][0]-x)<=max(24,.045*width) for pair,x in zip(row,base_x))):
+            usable.append((y,row))
+    if len(usable)<2:
+        return None
+    support = [first,*[row for _,row in usable]] if has_headers else [row for _,row in usable]
+    gaps = []
+    for col in range(count-1):
+        low = max(row[col][0][2] for row in support)
+        high = min(row[col+1][0][0] for row in support)
+        if high-low<max(6,.012*width):
+            return None
+        gaps.append([low,high])
+    return gaps,usable
+
+
 def band_tables(page, lines, existing):
     """Recover captioned open tables from recurrent word coordinates and numeric fields."""
     from values import measurement
@@ -185,6 +208,10 @@ def band_tables(page, lines, existing):
         rule = min(nearby, key=lambda rule: rule[1]) if nearby else None
         x0 = rule[0]-2 if rule else cap["box"][0]-22
         x1 = rule[2]+2 if rule else page.rect.width
+        peers = [peer for peer in captions if peer["box"][0]>cap["box"][0]+30
+                 and abs(peer["box"][1]-cap["box"][1])<=10]
+        if peers:
+            x1 = min(x1,min(peer["box"][0] for peer in peers)-8)
         candidates = [(y, [(box, text) for box, text in row if x0 <= box[0] < x1])
                       for y, row in rows if y > cap["box"][3] and y <= cap["box"][3]+310]
         if not candidates or candidates[0][0]-cap["box"][3] > 38:
@@ -200,21 +227,32 @@ def band_tables(page, lines, existing):
                                 not any(is_number(text) for _, text in first[1:])):
             continue
         starts = [box[0] for box, _ in first]
-        boundaries = [(a[0][2]+b[0][0])/2 for a,b in zip(first,first[1:])]
-        if not all(a<b for a,b in zip(boundaries,boundaries[1:])):
+        sequence = candidates[1:] if has_headers else candidates
+        # Stop the evidence scan at the first discontinuity or another caption.
+        nearby_rows = []
+        prev_y = top
+        for y,row in sequence:
+            if y-prev_y>(48 if has_headers and not nearby_rows else 34) or not row or FOOTNOTE.match(row[0][1]) or OBJECT_REF.match(row[0][1]):
+                break
+            nearby_rows.append((y,row))
+            prev_y = y
+        consensus = shared_table_gaps(first,nearby_rows,has_headers,page.rect.width,is_number)
+        if not consensus:
             continue
+        gaps,support = consensus
+        boundaries = [(lo+hi)/2 for lo,hi in gaps]
         def map_row(row):
             result = {}
             for box, text in row:
                 col = sum(box[0] >= boundary for boundary in boundaries) + 1
-                if col in result or (col < len(first) and box[2] > starts[col]+3):
+                if col in result or (col<len(first) and box[2]>boundaries[col-1]+1):
                     return {}
                 result[col] = (box, text)
             return result
 
         cells = [dict(formatted_cell(1, col, box, text, lines), header_candidate=True)
                  for col, (box, text) in enumerate(first, 1)] if has_headers else []
-        sequence = candidates[1:] if has_headers else candidates
+        sequence = nearby_rows
         last_y = top
         if has_headers and sequence:
             units = map_row(sequence[0][1])
@@ -224,11 +262,12 @@ def band_tables(page, lines, existing):
                     cell = cells[col-1]
                     cell.update(text=cell["text"]+"\n"+text, box=union([cell["box"],box]),
                                 unit_line_ids=[line["id"] for line in lines if contains_center(box,line["box"])])
+                    cell["line_ids"] += [key for key in cell["unit_line_ids"] if key not in cell["line_ids"]]
                 last_y = sequence[0][0]
                 sequence = sequence[1:]
         data, seen_numeric = [], set()
         for y, row in sequence:
-            if y-last_y > 34 or not row or FOOTNOTE.match(row[0][1]):
+            if y-last_y>(48 if has_headers and not data and last_y==top else 34) or not row or FOOTNOTE.match(row[0][1]):
                 break
             mapped = map_row(row)
             numeric = {col for col, (_, text) in mapped.items() if col>1 and is_number(text)}
@@ -261,7 +300,12 @@ def band_tables(page, lines, existing):
                         >= 2 for col in range(1,len(first)+1))
         results.append(dict(box=bounds,cells=cells,method="aligned_words_candidate",caption_id=cap["id"],
                             number=cap["number"],has_header=has_headers,
-                            column_bounds=guides,alignment_verified=supported,review=True))
+                            column_bounds=guides,alignment_verified=supported,
+                            alignment={"method":"shared gaps in the header and complete data bands",
+                                       "gaps":gaps,"support_bands":[y for y,_ in support],
+                                       "support_line_ids":[[line["id"] for line in lines if
+                                          any(contains_center(box,line["box"]) for box,_ in row)]
+                                           for _,row in support]},review=True))
     return results
 
 def tag_lines(lines, page_height=None):

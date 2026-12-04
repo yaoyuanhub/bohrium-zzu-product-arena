@@ -246,6 +246,55 @@ def validate_result(schema,result):
         raise ValueError("missing original output_contract fields")
 
 
+def verify_measurements(result,citations,checks,cells):
+    """Verify explicitly declared verbatim readings against one physical or logical cell."""
+    from decimal import Decimal, InvalidOperation
+    import unicodedata
+
+    if not isinstance(checks,list):
+        raise ValueError("measurement_checks must be an array")
+    for claim in checks:
+        value_path,unit_path,key = (claim[name] for name in ("value_field","unit_field","cell_id"))
+        cell = cells.get(key)
+        if not cell or key not in citations.get(value_path,[]):
+            raise ValueError("measurement value requires its cell citation")
+        reading = cell["measurement"]
+        if reading["kind"] not in {"value","upper_inclusive","upper_exclusive","lower_inclusive",
+                                  "lower_exclusive","approximate","range","uncertainty"}:
+            raise ValueError("measurement cell does not contain a numeric reading")
+        if reading["kind"]!="value" and "kind_field" not in claim:
+            raise ValueError("a qualified reading requires kind_field")
+        if "kind_field" in claim:
+            kind = claim["kind_field"]
+            if pointer(result,kind)!=reading["kind"] or key not in citations.get(kind,[]):
+                raise ValueError("measurement kind differs from the cell qualifier")
+        def verify_number(field,printed):
+            if not field or key not in citations.get(field,[]):
+                raise ValueError("measurement field requires its cell citation")
+            value = pointer(result,field)
+            same = type(value) is str and value==printed
+            if type(value) in (int,float) and "," not in printed:
+                try:
+                    same = Decimal(str(value))==Decimal(printed.replace("−","-"))
+                except InvalidOperation:
+                    same = False
+            if not same:
+                raise ValueError("measurement value differs from the cell")
+
+        verify_number(value_path,reading["value"])
+        for suffix in ("error","range_end"):
+            if suffix in reading:
+                verify_number(claim.get(suffix+"_field"),reading[suffix])
+        unit = pointer(result,unit_path)
+        sources = cell.get("unit_sources",[])
+        related = set(citations.get(unit_path,[]))
+        if (cell.get("unit_conflict") or not isinstance(unit,str) or
+                not any(item["id"] in related and
+                        unicodedata.normalize("NFKC",item["text"])==unicodedata.normalize("NFKC",unit)
+                        for item in sources)):
+            raise ValueError("measurement unit disagrees with linked unit evidence")
+
+
 def finalize(case,index,out,review):
     result=copy.deepcopy(review["result"])
     status=review["status"]
@@ -269,10 +318,15 @@ def finalize(case,index,out,review):
     for name in files:
         output_file(out,name)
     sources_by_id={}
+    cells={}
     from reflow import evidence_records
+    from values import all_cells
     for doc in index["documents"]:
         for entry in doc["pages"]:
-            for record in evidence_records(doc["path"],read(out/entry["file"])):
+            page_data = read(out/entry["file"])
+            for table in page_data["tables"]:
+                cells.update({cell["id"]:cell for cell in all_cells(table)})
+            for record in evidence_records(doc["path"],page_data):
                 sources_by_id[record["id"]]=(record["file"],record["physical_page"],record["text"])
     citations=review.get("citations",{})
     if not isinstance(citations,dict):
@@ -284,6 +338,7 @@ def finalize(case,index,out,review):
         if (not isinstance(sources,list) or not sources or
                 any(not isinstance(source,str) or source not in sources_by_id for source in sources)):
             raise ValueError("missing or unknown evidence for "+field)
+    verify_measurements(result,citations,review.get("measurement_checks",[]),cells)
     quotes=review.get("quotes",[])
     if not isinstance(quotes,list):
         raise ValueError("quotes must be an array")
@@ -304,7 +359,7 @@ def finalize(case,index,out,review):
             if not any(p==path or p.startswith(path+"/") for p in citations):
                 raise ValueError("missing evidence for answer field "+path)
     aux={k:review[k] for k in ("run_id","status","citations","uncertainty","changes")}
-    for key in ("quotes","bindings","files"):
+    for key in ("quotes","bindings","files","measurement_checks"):
         if review.get(key):
             aux[key] = review[key]
     meta=out/"evidence"/("review-"+index["run_id"]+".json")

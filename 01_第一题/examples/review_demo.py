@@ -27,6 +27,8 @@ for doc in index["documents"]:
                 review={"run_id":index["run_id"],"result":result,"status":"success",
                         "citations":{"/measurement/sample":[label["id"]],"/measurement/value":[value["id"]],
                                      "/measurement/unit":[head["id"]]},"uncertainty":[],
+                        "measurement_checks":[{"cell_id":value["id"],"value_field":"/measurement/value",
+                                               "unit_field":"/measurement/unit"}],
                         "quotes":[{"field":"/measurement/value","id":value["id"],"file":doc["path"],
                                    "physical_page":page["page"],"text":value["text"]}],
                         "changes":["Read row label, numeric cell and unit from the generated table."]}

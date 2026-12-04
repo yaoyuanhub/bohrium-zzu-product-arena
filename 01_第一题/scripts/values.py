@@ -107,6 +107,14 @@ def all_cells(table):
 def enrich(pages, source):
     cells_by_id = {cell["id"]: cell for page in pages for table in page["tables"] for cell in all_cells(table)}
     lines_by_id = {line["id"]: line for page in pages for line in page["lines"]}
+    anchor_pages = {line["id"]:page["page"] for page in pages for line in page["lines"]}
+    anchor_pages.update({cell["id"]:page["page"] for page in pages for table in page["tables"]
+                         for cell in all_cells(table)})
+    def location(key):
+        anchor = cells_by_id.get(key) or lines_by_id.get(key)
+        if anchor:
+            return {"id":key,"file":source,"physical_page":anchor_pages[key],"box":anchor.get("box")}
+        return None
     for page in pages:
         for table in page["tables"]:
             heading_ids = {head["id"] for head in header_cells(table)}
@@ -121,6 +129,8 @@ def enrich(pages, source):
                          for head in heads if (match := UNIT.search(head["text"]))]
                 if explicit:
                     units.insert(0, {"text": explicit, "id": cell["id"]})
+                for unit in units:
+                    unit.update(location(unit["id"]) or {})
                 if units:
                     reading["unit"] = units[0]["text"]
                 notes = [lines_by_id[key]["id"] for key in table.get("footnotes", [])
@@ -130,7 +140,9 @@ def enrich(pages, source):
                             table_number=table.get("number"), column=cell["col"], printed=cell["text"],
                             row_label_text=label.get("text"), heading=" / ".join(head["text"] for head in heads),
                             heading_anchor=heads[-1]["id"] if heads else None, measurement=reading,
-                            unit_sources=units, unit_conflict=len({name_key(item["text"]) for item in units}) > 1,
+                            value_source=location(cell["id"]), row_source=location(cell.get("row_label")),
+                            header_sources=[location(head["id"]) for head in heads],
+                            unit_sources=units, unit_conflict=len({unicodedata.normalize("NFKC",item["text"]) for item in units}) > 1,
                             footnotes=notes, is_header=cell["id"] in heading_ids)
                 if not cell["box"] or cell.get("state")=="rule_artifact":
                     cell["measurement"] = {"kind": cell.get("state", "unaligned"), **(

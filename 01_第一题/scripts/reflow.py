@@ -1,6 +1,7 @@
 """Assemble document evidence without changing the source lines or table cells."""
 from collections import defaultdict
 from pathlib import Path
+from statistics import median
 import json
 import re
 import unicodedata
@@ -8,8 +9,8 @@ import unicodedata
 from contract import read, write
 from elements import structure_page
 from pages import ordered_lines
-from structure import OBJECT_REF, object_parts
-from values import all_cells, enrich, header_cells, measurement, write_tsv
+from structure import CONTINUED, OBJECT_REF, object_parts
+from values import UNIT, all_cells, enrich, header_cells, measurement, write_tsv
 
 
 def compact(text):
@@ -22,8 +23,55 @@ def normalized(text):
 
 
 def anchor(line, page):
-    return {"id": line["id"], "physical_page": page["page"],
-            "box": line["box"], "text": line["text"], "source": line["source"], "method": line["source"]}
+    record = {"id": line["id"], "physical_page": page["page"],
+              "box": line["box"], "text": line["text"], "source": line["source"], "method": line["source"]}
+    if line["source"]=="ocr":
+        confidence = line.get("confidence")
+        record.update(confidence=confidence,confidence_status="unknown" if confidence is None else "measured",
+                      language=line.get("language"))
+    return record
+
+
+OCR_SUFFIX = re.compile(r"(?:[a-z]{0,5})?(?:tion|sion|tions|ment|ments|ness|able|ible|ful|less|ology|ical|ing|icity|ization|ized|ation|ity|tive|ture)$")
+COMPOUND_HEADS = {"real","well","high","low","long","short","half","full","cross","non","multi","pre","post"}
+COMMON_WORDS = {"time","term","based","level","order","rate","field","phase","line","page","known","scale","section"}
+
+
+def ocr_word_reason(tail, head):
+    left = re.search(r"\b([A-Za-z]{2,25})[\-‐\u00ad]$",tail)
+    right = re.match(r"([a-z]{2,24})\b",head)
+    if not left or not right:
+        return None
+    prefix,suffix = left[1].lower(),right[1]
+    if prefix in COMPOUND_HEADS and suffix in COMMON_WORDS:
+        return "recognizable English compound fragments"
+    if len(prefix)>=4 and re.search(r"[aeiouy]",prefix) and OCR_SUFFIX.fullmatch(suffix):
+        return "recognizable English suffix at the page turn"
+    return None
+
+
+def boundary_prose(line, page, side, ocr_pair):
+    if line["role"]=="text":
+        return True
+    if not ocr_pair or line["role"]!="heading_candidate" or line.get("bold") or not line["box"]:
+        return False
+    text = line["text"].strip()
+    inline = (bool(re.search(r"[A-Za-z][\-‐\u00ad]$",text)) if side=="left" else
+              bool(re.match(r"[a-z]",text)))
+    if not inline or len(re.findall(r"[^\W\d_]+",text))<3:
+        return False
+    box = line["box"]
+    peers = [peer for peer in page["lines"] if peer["role"]=="text" and peer["box"] and
+             abs(peer["box"][0]-box[0])<=.035*page["width"] and
+             (0<box[1]-peer["box"][1]<=.17*page["height"] if side=="left" else
+              0<peer["box"][1]-box[1]<=.17*page["height"]) and peer.get("column")==line.get("column")]
+    if len(peers)<2:
+        return False
+    if line["source"]=="ocr":
+        # OCR font size is derived from the fitted text layer. Use observed
+        # glyph boxes, allowing descenders or capitals to change the height.
+        return box[3]-box[1]<=1.60*median(peer["box"][3]-peer["box"][1] for peer in peers)
+    return line.get("size",0)<=1.35*median(peer.get("size",0) for peer in peers)
 
 
 def page_turns(pages):
@@ -38,8 +86,10 @@ def page_turns(pages):
         if not all(ends):
             continue
         left, right = ends[0][-1], ends[1][0]
-        if any(line["role"] != "text" or not line["box"] or line.get("direction", [1, 0])[0] < .95
-               or line["source"] == "ocr" for line in (left, right)):
+        ocr_pair = any(line["source"]=="ocr" for line in (left,right))
+        if (any(not line["box"] or line.get("direction",[1,0])[0]<.95 for line in (left,right)) or
+                not boundary_prose(left,before,"left",ocr_pair) or
+                not boundary_prose(right,after,"right",ocr_pair)):
             continue
         if left["box"][1] < .60 * before["height"] or right["box"][3] > .35 * after["height"]:
             continue
@@ -50,8 +100,35 @@ def page_turns(pages):
         tail, head = left["text"].rstrip(), right["text"].lstrip()
         if not re.search(r"[^\W\d_][\-‐\u00ad]$", tail) or not re.match(r"[^\W\d_]", head) or not head[0].islower():
             continue
-        joins.append({"anchors": [anchor(left, before), anchor(right, after)],
-                      "prefix": tail[:-1], "hyphen": tail[-1], "suffix": head})
+        anchors = [anchor(left,before),anchor(right,after)]
+        ocr = [item for item in anchors if item["source"]=="ocr"]
+        reasons = ["adjacent physical pages","body roles and reading-order edges","page-end hyphen and lowercase continuation"]
+        if any(line["role"]=="heading_candidate" for line in (left,right)):
+            reasons.append("size-only heading candidate aligned with two neighboring body lines")
+        tier = "native"
+        if ocr:
+            if any(len(re.findall(r"[^\W\d_]+",line["text"]))<minimum
+                   for line,minimum in ((left,2),(right,3))):
+                continue
+            left_y = sum(left["box"][1::2])/(2*before["height"])
+            right_y = sum(right["box"][1::2])/(2*after["height"])
+            x_shift = abs(left["box"][0]/before["width"]-right["box"][0]/after["width"])
+            if not .66<=left_y<=.91 or not .095<=right_y<=.30:
+                continue
+            if ((not left_column and not right_column and x_shift>.09) or
+                    any("review" in p["order_method"] or any(not e["accepted"] for e in p.get("reading_order_evidence",[]))
+                        for p in (before,after))):
+                continue
+            lexical = ocr_word_reason(tail,head)
+            if not lexical:
+                continue
+            reasons.append(lexical)
+            known = [item["confidence"] for item in ocr if item["confidence"] is not None]
+            tier = ("ocr_low_confidence" if known and min(known)<75 else
+                    "ocr_only" if len(ocr)==2 else "mixed_ocr")
+        joins.append({"anchors":anchors,"prefix":tail[:-1],"hyphen":tail[-1],"suffix":head,
+                      "spellings":{"with_hyphen":tail+head,"without_hyphen":tail[:-1]+head},
+                      "tier":tier,"needs_visual_review":bool(ocr),"basis":reasons})
     return joins
 
 
@@ -101,7 +178,8 @@ def passage_matches(pages, joins, phrase, limit):
                 forms.append(label)
         if forms:
             matches.append({"form": "cross_page_candidate", "spellings_matched": forms,
-                            "anchors": join["anchors"]})
+                            "anchors":join["anchors"],"spellings":join["spellings"],"tier":join["tier"],
+                            "needs_visual_review":join["needs_visual_review"],"basis":join["basis"]})
     return matches
 
 
@@ -161,14 +239,46 @@ def numeric_cell(cell):
     return measurement(cell["text"])["kind"] not in {"blank","missing","unparsed"}
 
 
+def compare_column_geometry(before, after, a, b):
+    first = [x/before["width"] for x in a]
+    second = [x/after["width"] for x in b]
+    shifts = [y-x for x,y in zip(first,second)]
+    translation = median(shifts)
+    residuals = [abs(x-translation) for x in shifts]
+    widths_a = [y-x for x,y in zip(first,first[1:])]
+    widths_b = [y-x for x,y in zip(second,second[1:])]
+    interval_changes = [abs(y-x) for x,y in zip(widths_a,widths_b)]
+    geometry = {"page_widths":[before["width"],after["width"]],"prior_boundaries":a,
+                "following_boundaries":b,"normalized_translation":translation,
+                "normalized_residuals":residuals,"normalized_interval_changes":interval_changes,
+                "limits":{"translation":.019,"residual":.009,"interval_change":.013}}
+    if max(residuals)>.009 or max(interval_changes)>.013:
+        return geometry,"column boundaries moved: shape changed"
+    if abs(translation)>.019:
+        return geometry,"column boundaries moved: excessive whole-table translation"
+    return geometry,None
+
+
+def caption_subject(table):
+    text = table.get("caption","")
+    reference = OBJECT_REF.match(text)
+    if reference:
+        text = text[reference.end():]
+    return normalized(re.sub(r"[^\w\s]", " ", CONTINUED.sub("",text))).strip()
+
+
 def continuation(before, after, previous, following, inherited_headers):
     rows_a, rows_b = table_profile(previous), table_profile(following)
     a,b = previous.get("column_bounds",[]), following.get("column_bounds",[])
     if not rows_a or not rows_b or len(a)<2 or len(a)!=len(b) or previous["method"]!=following["method"]:
         return None, "incompatible table geometries"
     differences = [round(abs(x-y),2) for x,y in zip(a,b)]
-    if abs(before["width"]-after["width"])>4 or max(differences)>4:
-        return None, {"reason":"column boundaries moved","distances":differences}
+    geo,error = compare_column_geometry(before,after,a,b)
+    if error:
+        return None, {"reason":error,"distances":differences,"geometry":geo}
+    topics = [caption_subject(table) for table in (previous,following)]
+    if all(topics) and topics[0]!=topics[1]:
+        return None, {"reason":"caption subjects differ","subjects":topics,"geometry":geo}
     header = inherited_headers or header_cells(previous)
     if not header:
         return None, "previous table has no supported column headers"
@@ -183,16 +293,27 @@ def continuation(before, after, previous, following, inherited_headers):
         if previous["method"]!="ruled_grid" and not all(
                 table.get("alignment_verified") for table in (previous,following)):
             return None, "alignment grid needs visual verification"
-        head_ids = {h["id"] for h in header}
-        numeric = {c["col"] for row in rows_a for c in row
-                   if c["id"] not in head_ids and numeric_cell(c)}
-        if not numeric or any(not numeric.issubset({c["col"] for c in row if numeric_cell(c) or
-                measurement(c["text"])["kind"] in {"blank","missing"}}) for row in data):
-            return None, "numeric column profile changed"
+    head_ids = {h["id"] for h in header}
+    numeric = {c["col"] for row in rows_a for c in row
+               if c["id"] not in head_ids and numeric_cell(c)}
+    if (not repeated and not numeric) or any(not numeric.issubset(
+            {c["col"] for c in row if numeric_cell(c) or measurement(c["text"])["kind"] in {"blank","missing"}}
+            ) for row in data):
+        return None,"numeric column profile changed"
     if not data:
         return None, "no continuation data"
+    header_units = {h["col"]:match[1] for h in header if (match:=UNIT.search(h["text"]))}
+    unit_errors = [{"id":c["id"],"expected":header_units[c["col"]],"found":unit}
+                   for row in data for c in row
+                   if c["col"] in header_units and (unit:=measurement(c["text"]).get("unit"))
+                   and unit!=header_units[c["col"]]]
+    if unit_errors:
+        return None,{"reason":"explicit units disagree with predecessor columns",
+                     "cells":unit_errors,"geometry":geo}
     return ({"previous":previous["id"],"continued_by":following["id"],"pages":[before["page"],after["page"]],
-             "number":previous["number"],"boundary_distances":differences,
+             "number":previous["number"],"boundary_distances":differences,"geometry":geo,
+             "basis":["adjacent physical pages","matching table number and continuation marker",
+                      "compatible normalized column structure","compatible data or repeated headings"],
              "header_mode":"repeated" if repeated else "retained_from_previous_page",
              "header_ids":[c["id"] for c in header],
              "rows":[{"physical_page":after["page"],"cell_ids":[c["id"] for c in row]} for row in data],
@@ -286,7 +407,7 @@ def document_views(doc, out):
     margin_roles(pages)
     for page in pages:
         if page["coordinate_system"]!="page only":
-            page["lines"],page["order_method"] = ordered_lines(page["lines"],page["tables"],page["width"])
+            page["lines"],page["order_method"],page["reading_order_evidence"] = ordered_lines(page["lines"],page["tables"],page["width"])
         structure_page(page)
     turns = page_turns(pages)
     continuations, rejects = continued_tables(pages)

@@ -87,7 +87,7 @@ def line_records(page, prefix, source="native"):
 
 def ordered_lines(lines, tables, width=None):
     if not lines:
-        return [], "empty"
+        return [], "empty", []
     by_table = {t["id"]:[] for t in tables}
     objects, seen, marginal = [], set(), []
     for line in lines:
@@ -104,8 +104,8 @@ def ordered_lines(lines, tables, width=None):
         else:
             objects.append(line)
     if len(objects)>1000:
-        return lines,"native_dense_page_review"
-    ordered, columns, issues = reorder(objects,width or max(1,max(line["box"][2] for line in lines)))
+        return lines,"native_dense_page_review",[]
+    ordered, columns, issues, evidence = reorder(objects,width or max(1,max(line["box"][2] for line in lines)))
     expanded = []
     for item in ordered:
         placement = columns.get(item["id"])
@@ -115,11 +115,11 @@ def ordered_lines(lines, tables, width=None):
             expanded.append(line)
     expanded.extend(marginal)
     if len(expanded)!=len(lines) or {ln["id"] for ln in expanded}!={ln["id"] for ln in lines}:
-        return lines,"native_conservation_fallback"
+        return lines,"native_conservation_fallback",[]
     method = "column_repair" if [x["id"] for x in ordered]!=[x["id"] for x in objects] else "native_flow"
     if issues:
         method += ": " + "; ".join(issues)
-    return expanded,method
+    return expanded,method,evidence
 
 def overlap_axes(a, b):
     return all(min(a[i+2], b[i+2])-max(a[i], b[i]) > .5*min(a[i+2]-a[i], b[i+2]-b[i]) for i in (0,1))
