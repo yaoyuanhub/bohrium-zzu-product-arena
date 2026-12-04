@@ -1,198 +1,206 @@
-"""Check exact source-to-target values at disambiguated locations. Python 3.8+."""
+"""Check literal facts and Decimal arithmetic against their original cells."""
 import argparse
-import csv
-from decimal import Decimal, DecimalException, localcontext, ROUND_DOWN, ROUND_HALF_EVEN, ROUND_HALF_UP
-import hashlib
-import json
+from decimal import Decimal, DecimalException, ROUND_DOWN, ROUND_HALF_EVEN, ROUND_HALF_UP, localcontext
 from pathlib import Path
 import re
-import sys
-import unicodedata
 
-from table_cells import locate_grid
-
-
-def norm(value):
-    return " ".join(unicodedata.normalize("NFC", value).split())
+from scope_table import instruction, select_group
+from table_cells import locate
+from tex_source import Review, dump, inventory, load, normalized, tree, ws
 
 
-def locate(root, spec):
-    path = (root / spec["file"]).resolve()
-    if root not in path.parents:
-        raise ValueError("file must be inside the supplied root")
-    raw = path.read_bytes()
-    lines = raw.decode("utf-8-sig").splitlines()
-    if "grid" in spec:
-        found = locate_grid(lines, spec["grid"])
-        found.update(file=spec["file"], sha256=hashlib.sha256(raw).hexdigest())
-        return found
-    anchor = spec["anchor"]
-    if not anchor.strip():
-        raise ValueError("supply a nonempty unique line anchor")
-    hits = [i for i, line in enumerate(lines) if anchor in line]
-    if len(hits) != 1:
-        raise ValueError("anchor matches {} lines in {}".format(len(hits), spec["file"]))
-    i = hits[0]
-    line = lines[i]
-    if "column" in spec:
-        separator = spec["separator"]
-        if separator == "&":
-            # Inline escaped ampersands belong to their cell. Complex macros need review.
-            line = re.sub(r"\\\\\s*(?:%.*)?$", "", line)
-            cells = re.split(r"(?<!\\)&", line)
-        else:
-            cells = next(csv.reader([line], delimiter=separator, strict=True))
-        j = spec["column"]
-        if type(j) is not int or not 1 <= j <= len(cells):
-            raise ValueError("column outside selected row")
-        selected = cells[j - 1]
-    elif "literal" in spec:
-        selected = spec["literal"]
-        if not selected:
-            raise ValueError("empty literal")
-        # Avoid matching a shorter number in a signed, longer or decimal value.
-        pattern = re.escape(selected)
-        if selected[0].isalnum():
-            pattern = (r"(?<![\w.+−-])" if selected[0].isdigit() else r"(?<!\w)") + pattern
-        if selected[-1].isalnum():
-            pattern += r"(?!\w|\.\d)" if selected[-1].isdigit() else r"(?!\w)"
-        if len(re.findall(pattern, line)) != 1:
-            raise ValueError("literal missing or repeated on anchored line")
-    else:
-        selected = line
-    return {"file": spec["file"], "line": i + 1, "value": norm(selected),
-            "sha256": hashlib.sha256(raw).hexdigest()}
+NUMBER = re.compile(r"[+\-−]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+\-]?\d+)?")
+ROUNDING = {"half_up": ROUND_HALF_UP, "half_even": ROUND_HALF_EVEN, "toward_zero": ROUND_DOWN}
+OPERATIONS = {"sum", "mean", "product", "difference", "ratio", "percent"}
 
 
-def number(value):
-    value = value.strip().replace("−", "-")
-    if len(value) > 80 or not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d{1,3})?", value):
-        raise ValueError("Expected a single decimal; check unit, missing value or cell boundaries")
-    return Decimal(value)
+def parse_number(value, unit=None, require_unit=False):
+    hit = NUMBER.match(value.strip())
+    if not hit:
+        raise Review(f"Expected a literal number: {value!r}")
+    suffix = value.strip()[hit.end():].strip()
+    if suffix and (not unit or normalized(suffix) != normalized(unit)):
+        raise Review(f"Unexpected unit {suffix!r}, expected {unit!r}")
+    if not suffix and require_unit:
+        raise Review(f"Unit {unit!r} does not appear at the declared position")
+    return Decimal(hit[0].replace("−", "-")), hit[0].replace("−", "-")
 
 
-def calculate(node, inputs, trace, used):
-    if isinstance(node, str):
-        if node not in inputs:
-            raise ValueError("Unknown operand: " + node)
-        used.add(node)
-        return number(inputs[node]["value"])
-    if not isinstance(node, list) or len(node) < 2:
-        raise ValueError("A calculation needs an operator and operands")
-    op = node[0]
-    args = [calculate(term, inputs, trace, used) for term in node[1:]]
+def evaluate(node, operands, chain, divisors, level=0):
+    if level > 32:
+        raise ValueError("Expression nesting exceeds 32 levels")
+    if isinstance(node, str) and node in operands:
+        return operands[node]
+    if not isinstance(node, list) or len(node) < 2 or node[0] not in OPERATIONS:
+        raise ValueError(f"Unsupported expression node: {node!r}")
+    op, *children = node
+    if op in {"difference", "ratio", "percent"} and len(children) != 2:
+        raise ValueError(f"{op} requires two operands")
+    values = [evaluate(child, operands, chain, divisors, level + 1) for child in children]
     if op == "sum":
-        value = sum(args)
+        result = sum(values, Decimal(0))
     elif op == "mean":
-        value = sum(args) / len(args)
+        result = sum(values, Decimal(0)) / len(values)
     elif op == "product":
-        value = Decimal(1)
-        for a in args:
-            value *= a
-    elif len(args) == 2 and op in ("difference", "ratio", "percent"):
-        a, b = args
-        if op == "difference":
-            value = a - b
-        else:
-            if not b:
-                raise ValueError("Denominator is zero")
-            value = a / b
-            if op == "percent":
-                value *= 100
+        result = Decimal(1)
+        for value in values:
+            result *= value
+    elif op == "difference":
+        result = values[0] - values[1]
     else:
-        raise ValueError("Unsupported operator or arity: " + str(op))
-    trace.append({"operation": op, "arguments": [str(a) for a in args], "result": str(value)})
-    return value
+        if not values[1]:
+            raise Review("Denominator is zero")
+        divisors.append(children[1])
+        result = (100 if op == "percent" else 1) * values[0] / values[1]
+    chain.append({"operation": op, "arguments": children, "inputs": list(map(str, values)),
+                  "output": str(result)})
+    return result
 
 
-def derived(spec, sources, targets, row):
-    places = spec["places"]
-    if type(places) is not int or not 0 <= places <= 12:
-        raise ValueError("places must be an integer between 0 and 12")
-    if not spec["definition"].strip() or not spec["unit"].strip():
-        raise ValueError("Identify the source definition and intended output unit")
-    row.update(definition=spec["definition"], unit=spec["unit"], operands={}, steps=[])
-    for key, loc in spec["operands"].items():
-        row["operands"][key] = locate(sources, loc)
-    if "unit_source" in spec:
-        row["unit_source"] = locate(sources, spec["unit_source"])
-        if row["unit_source"]["value"] != spec.get("source_unit", spec["unit"]):
-            raise ValueError("Source unit does not match the declared input unit")
-    expr = spec["expression"]
-    if "denominator" in spec:
-        if (not isinstance(expr, list) or len(expr) != 3 or expr[0] not in {"ratio", "percent"}
-                or spec["denominator"] != expr[2]):
-            raise ValueError("Declared denominator differs from the ratio/percent expression")
-        row["denominator"] = expr[2]
-    conventions = {"half_up": ROUND_HALF_UP, "half_even": ROUND_HALF_EVEN, "toward_zero": ROUND_DOWN}
-    rounding = spec.get("rounding", "half_up")
-    if rounding not in conventions:
-        raise ValueError("Unsupported rounding convention")
-    row["rounding"] = rounding
-    row["target"] = locate(targets, spec["target"])
-    used = set()
-    with localcontext() as ctx:
-        ctx.prec = 50
-        value = calculate(spec["expression"], row["operands"], row["steps"], used)
-        if used != set(row["operands"]):
-            raise ValueError("Unused source operand; verify the calculation definition")
-        expected = value.quantize(Decimal(1).scaleb(-places), rounding=conventions[rounding])
-    row["expected_display"] = format(expected, "f")
-    actual = number(row["target"]["value"])
-    equal = actual == expected
-    if spec.get("fixed_places"):
-        equal = equal and row["target"]["value"].replace("−", "-") == row["expected_display"]
-    row["status"] = "match" if equal else "mismatch"
+def group_check(item, actual, signed):
+    grouped = [entry for entry in actual if entry[1].get("column_path")]
+    if not signed or not grouped:
+        return None
+    all_groups = []
+    for loc, cell, root in grouped:
+        spec = loc["grid"]
+        from table_cells import anchored, csv_records, tex_split
+        from tex_source import read, within
+        path = within(root, loc["file"])
+        source = read(path)
+        head = spec["headers"][0]["anchor"]
+        number, line = anchored(source, head)
+        keys = {k["column"] for k in spec["row_keys"]}
+        if path.suffix.lower() in {".tex", ".ltx"}:
+            raw, spans = tex_split(line)
+            names = [value for i, value in enumerate(raw, 1) if i not in keys and
+                     (i == 1 or spans[i - 1] == 1 or value != raw[i - 2])]
+        else:
+            rows = csv_records(source, spec.get("separator", "\t" if path.suffix == ".tsv" else ","))
+            row = next(r for r in rows if r["line"] == number)
+            names = [value for i, value in enumerate(row["cells"], 1) if i not in keys]
+        candidates = [name for name in names if name.strip()]
+        selected = select_group(signed["text"], candidates)
+        group = cell["column_path"][0]
+        all_groups.append({"file": cell["file"], "selected": selected, "actual": group,
+                           "candidates": candidates, "match": normalized(selected) == normalized(group)})
+    return all_groups
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ("ledger", "sources", "targets", "report"):
-        parser.add_argument(arg, type=Path)
-    args = parser.parse_args()
-    data = json.loads(args.ledger.read_text(encoding="utf-8-sig"))
-    rows = []
-    if not isinstance(data, list) or not data:
-        parser.error("ledger must be a non-empty array")
-    ids = set()
-    for spec in data:
-        row = {"id": spec.get("id") if isinstance(spec, dict) else None, "status": "unverified"}
-        try:
-            if not row["id"] or row["id"] in ids:
-                raise ValueError("missing or duplicate id")
-            ids.add(row["id"])
-            if "expression" in spec:
-                derived(spec, args.sources.resolve(), args.targets.resolve(), row)
-            else:
-                row["source"] = locate(args.sources.resolve(), spec["source"])
-                row["target"] = locate(args.targets.resolve(), spec["target"])
-                equal = row["source"]["value"] == row["target"]["value"]
-                row["status"] = "match" if equal else "mismatch"
-            # A change to a scientific quantity may appear in the abstract, table and conclusion.
-            row["related_targets"] = []
-            for target in spec.get("also_targets", []):
-                related = locate(args.targets.resolve(), target)
-                row["related_targets"].append(related)
-                if "expression" in spec:
-                    same = number(related["value"]) == Decimal(row["expected_display"])
-                    if spec.get("fixed_places"):
-                        same = same and related["value"].replace("−", "-") == row["expected_display"]
+def check(item, sources, draft, signed):
+    result = {"id": item["id"], "status": "unverified", "sources": [], "targets": []}
+    located = []
+    locators = [item["target"], *item.get("also_targets", [])]
+    try:
+        derived = "operands" in item
+        source_locs = item["operands"] if derived else {"literal": item["source"]}
+        sources_by_name = {}
+        for name, loc in source_locs.items():
+            cell = locate(sources, loc)
+            result["sources"].append(dict(cell, operand=name))
+            sources_by_name[name] = cell
+            located.append((loc, cell, sources))
+        target_cells = []
+        for locator in locators:
+            try:
+                cell = locate(draft, locator)
+                result["targets"].append(cell)
+                located.append((locator, cell, draft))
+                target_cells.append((locator, cell))
+            except Review as exc:
+                result["targets"].append({"file": locator["file"], "status": "unverified", "reason": str(exc)})
+        grouped = group_check(item, located, signed)
+        if grouped:
+            result["scope"] = grouped
+            if not all(g["match"] for g in grouped):
+                return dict(result, status="mismatch", reason="Physical group conflicts with signed instruction.")
+        if derived:
+            places = item["places"]
+            if type(places) is not int or not 0 <= places <= 20 or not item["definition"].strip() or not item["unit"].strip():
+                raise ValueError("Provide definition, nonempty output unit and 0 to 20 decimal places")
+            unit = item["unit"]
+            unit_source = item.get("unit_source")
+            if unit_source:
+                located_unit = locate(sources, unit_source)
+                result["sources"].append(located_unit)
+                if normalized(located_unit["value"]) != normalized(item.get("source_unit", unit)):
+                    raise Review("Unit in the declared source differs")
+            operands = {name: parse_number(value["value"],
+                                           source_locs[name].get("unit", item.get("source_unit", unit)))[0]
+                        for name, value in sources_by_name.items()}
+            chain, divisors = [], []
+            rounding = item.get("rounding", "half_up")
+            with localcontext() as context:
+                context.prec = 64
+                expected = evaluate(item["expression"], operands, chain, divisors)
+                rounded = expected.quantize(Decimal(1).scaleb(-places), rounding=ROUNDING[rounding])
+            requested = item.get("denominator")
+            if isinstance(requested, dict):
+                requested = list(requested)
+            if requested:
+                if isinstance(requested, str):
+                    requested = [requested]
+                if sorted(map(str, requested)) != sorted(map(str, divisors)):
+                    raise Review("Declared denominator does not match the expression")
+            result.update(definition=item["definition"], unit=unit, rounding=rounding, places=places,
+                          operations=chain, divisors=divisors, raw=str(expected), expected=str(rounded))
+        else:
+            result["expected"] = sources_by_name["literal"]["value"]
+        for locator, cell in target_cells:
+            try:
+                if derived:
+                    value, visible = parse_number(cell["value"], unit, locator.get("require_unit", False))
+                    same = value == rounded and (not item.get("fixed_places") or visible == str(rounded))
                 else:
-                    same = related["value"] == row["source"]["value"]
-                if not same:
-                    row["status"] = "mismatch"
-        except (KeyError, OSError, ValueError, TypeError, DecimalException, csv.Error) as err:
-            row["reason"] = str(err)
-            if row["status"] != "mismatch":
-                row["status"] = "unverified"
-        rows.append(row)
-    report = {"scope": "located literal values and declared numeric derivations", "rows": rows,
-              "all_matched": all(r["status"] == "match" for r in rows)}
-    args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print("{} / {} matched".format(sum(r["status"] == "match" for r in rows), len(rows)))
-    return 0 if report["all_matched"] else 2
+                    same = ws(cell["value"]) == ws(result["expected"])
+                cell["status"] = "match" if same else "mismatch"
+            except Review as exc:
+                cell.update(status="unverified", reason=str(exc))
+        states = {target["status"] for target in result["targets"]}
+        result["status"] = "mismatch" if "mismatch" in states else "unverified" if "unverified" in states else "match"
+    except (Review, DecimalException) as exc:
+        result["reason"] = str(exc)
+    return result
+
+
+def input_inventory(root):
+    accepted = {".tex", ".ltx", ".csv", ".tsv", ".md", ".txt", ".bib", ".pdf", ".docx",
+                ".json", ".yaml", ".yml", ".png", ".jpg", ".xlsx", ".xml", ".svg", ".cls", ".sty"}
+    return inventory(root, (p for p in tree(root) if p.suffix.lower() in accepted))
+
+
+def cli():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("ledger", type=Path)
+    parser.add_argument("sources", type=Path)
+    parser.add_argument("draft", type=Path)
+    parser.add_argument("report", type=Path)
+    parser.add_argument("--brief", type=Path)
+    parser.add_argument("--scope-anchor")
+    parser.add_argument("--id", action="append", default=[])
+    args = parser.parse_args()
+    try:
+        sources, draft = args.sources.resolve(strict=True), args.draft.resolve(strict=True)
+        ledger = load(args.ledger)
+        ids = [item["id"] for item in ledger]
+        if len(set(ids)) != len(ids) or set(args.id).difference(ids) or not ledger:
+            raise ValueError("Ledger needs unique IDs and every requested ID must exist")
+        signed = instruction(args.brief, args.scope_anchor) if args.brief else None
+        items = [check(item, sources, draft, signed) for item in ledger if not args.id or item["id"] in args.id]
+        report = {"status": "checked" if all(i["status"] == "match" for i in items) else "review",
+                  "facts": items, "signed_instruction": signed, "source_files": input_inventory(sources),
+                  "source_root": str(sources), "target_root": str(draft)}
+        report["target_files"] = {cell["file"]: cell["sha256"] for item in items for cell in item["targets"]
+                                  if "sha256" in cell}
+        dump(report, args.report)
+        return 0 if report["status"] == "checked" else 2
+    except Review as exc:
+        dump({"status": "review", "reason": str(exc)}, args.report)
+        return 2
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        dump({"status": "failed", "error": str(exc)}, args.report)
+        return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(cli())

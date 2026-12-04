@@ -1,31 +1,33 @@
 [
   {
-    "key": "tab:readings",
+    "key": "tab:voltage",
     "kind": "table",
-    "identity_contains": "Illustrative readings in millivolts",
-    "call_file": "sections/results.tex",
-    "call_contains": "contains the two readings"
+    "identity_contains": "Warm-run voltage by station",
+    "call_file": "main.tex",
+    "call_contains": "tab:voltage"
   },
   {
-    "key": "tab:groups",
+    "key": "tab:conditions",
     "kind": "table",
-    "identity_contains": "Grouped readings by thermal condition",
-    "call_contains": "distinguishes cooling from heating"
+    "identity_contains": "Recorded acquisition conditions",
+    "call_file": "main.tex",
+    "call_contains": "tab:conditions"
   },
   {
     "key": "eq:delta",
     "kind": "equation",
-    "identity_contains": "\\DeltaV=",
-    "call_contains": "the forward channel as the minuend"
+    "identity_contains": "\\Delta V=V_{\\mathrm{test}}-V_{\\mathrm{ref}}",
+    "call_file": "main.tex",
+    "call_contains": "eq:delta"
   },
   {
+    "key": "demo-note",
     "type": "citation",
-    "key": "fixture",
-    "call_file": "main.tex",
-    "call_contains": "processing note",
     "metadata": {
-      "title": "Illustrative procedure created for this local example",
+      "title": "Fictional Voltage Reading Protocol",
       "year": "2026"
-    }
+    },
+    "call_file": "sections/methods.tex",
+    "call_contains": "protocol note"
   }
 ]

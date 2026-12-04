@@ -1,25 +1,35 @@
 [
   {
-    "id": "cooling-change",
-    "issue": "Which subgroup is compared?",
-    "decision": "Use the cooling reference as denominator for the cooling comparison.",
-    "state": "resolved",
+    "id": "warm-scope",
+    "issue": "Which run can the signed observation describe?",
+    "decision": "Use the Trial station warm run and preserve the lack of cold-start data.",
+    "state": "bounded",
+    "limit": "Cold-start performance was not measured.",
     "evidence": [
       {
-        "file": "groups.csv",
-        "quote": "Metric,Reference,Test,Reference,Test\nSignal (mV),10.00,12.50,20.00,22.00",
+        "file": "signed.md",
+        "quote": "Revision scope: Trial station warm run.",
         "role": "supports"
+      },
+      {
+        "file": "notes.md",
+        "quote": "Cold-start performance was not measured.",
+        "role": "qualifies"
       }
     ],
     "targets": [
       {
-        "file": "sections/groups.tex",
-        "quote": "For cooling, the test signal increased by 25.0\\% relative to its reference."
+        "file": "sections/results.tex",
+        "quote": "The signed revision governs the Trial station warm run."
+      },
+      {
+        "file": "sections/results.tex",
+        "quote": "Cold-start performance was not measured."
       }
     ],
     "stale": [
       {
-        "quote": "For cooling, the test signal increased by 10.0"
+        "quote": "Cold-start performance was confirmed."
       }
     ]
   }

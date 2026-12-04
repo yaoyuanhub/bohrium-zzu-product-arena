@@ -1,523 +1,718 @@
-"""Build a disposable copy of an editable LaTeX project. Python 3.8+."""
+"""Inspect, audit, or rebuild an editable TeX project in a fresh directory."""
 import argparse
-import hashlib
-import json
+from collections import defaultdict
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
-import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 
-from citations import check as check_citation
-from handoff import aux_files, compare, expectations, interface
-from tex_source import candidates, visible
+import citations
+import handoff
+from tex_source import (BIBS, CITES, CLASSES, GENERATED, PACKAGES, REFS, Review,
+                        dump, inventory, literal, load, magic, read, resolve, scan,
+                        select, sha, tree, within, inspect)
+
 
 ENGINES = ("pdflatex", "xelatex", "lualatex")
-AUX = (".aux", ".toc", ".lof", ".lot", ".out", ".bcf", ".run.xml", ".nav", ".snm")
-TRANSIENT = (".aux", ".toc", ".lof", ".lot", ".bcf", ".run.xml", ".blg", ".fls",
-             ".fdb_latexmk", ".synctex.gz", ".nav", ".snm")
-MARKERS = [
-    ("permission", r"permission denied|access (?:is )?denied|read.only file system|拒绝访问|权限不足|I can't write on file"),
-    ("backend-runtime", r"Can't call method .+ on an undefined value|segmentation fault"),
-    ("package-options", r"Option clash for package"),
-    ("missing-input", r"(?:File .+ not found|I can't find file|couldn't open (?:database|style) file)"),
-    ("font", r"(?:fontspec error|font .+ (?:cannot be found|not loadable)|missing character:)"),
-    ("macro", r"Undefined control sequence"),
-    ("alignment", r"(?:Extra alignment tab|Misplaced alignment tab|Misplaced \\noalign)"),
-    ("math-or-group", r"(?:Missing \$ inserted|Missing [}{] inserted|ended by \\end|Runaway argument)"),
-    ("duplicate", r"(?:multiply.defined|destination with the same identifier|duplicate ignored)"),
-    ("unresolved", r"(?:Citation|Reference) .+ undefined|undefined (?:references|citations)|I didn't find a database entry|not find a database entry"),
-    ("rerun", r"Rerun to get|Label\(s\) may have changed|Please \(re\)run (?:Biber|LaTeX)|Please rerun LaTeX|rerunfilecheck Warning: File .+ has changed"),
-    ("layout", r"Overfull \\[hv]box"),
-    ("backend-warning", r"^(?:WARN\s+-|Warning--)"),
-    ("index-entry", r"!! Input index error|[1-9]\d* rejected"),
-    ("missing-product", r"(?:^No file |File .+ not found.*)(?:.+\.(?:bbl|gls|acr|ind|nls|glstex))\b"),
-    ("error", r"^!|^.+?:\d+:\s|(?:LaTeX|Package .+) Error:|Emergency stop|Fatal error|^ERROR\s+-"),
-]
+RECIPES = (".latexmkrc", "latexmkrc")
+STABLE = {".aux", ".toc", ".out", ".lof", ".lot", ".nav", ".snm", ".bcf",
+          ".bbl", ".idx", ".ind", ".glo", ".gls", ".acn", ".acr"}
+RERUN = re.compile(r"rerun to get|please\s+(?:\(re\)run|rerun)|label\(s\) may have changed", re.I)
+FINAL_ISSUE = re.compile(
+    r"(?:LaTeX|Package \S+) Warning:.*(?:undefined|multiply defined)|"
+    r"There were (?:undefined references|multiply-defined labels)|Overfull \\[hv]box", re.I)
 
 
-def dump(path, data):
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-
-def read(path):
-    return path.read_bytes().decode("utf-8", errors="replace")
-
-
-def digest(path):
-    h = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 18), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def under(path, root):
-    return path == root or root in path.parents
-
-
-def incoming_engine(root, main):
-    raw = read(root / main)
-    hint = re.search(r"(?im)^\s*%\s*!TeX\s+program\s*=\s*([\w-]+)", raw)
-    if hint:
-        if hint.group(1).lower() not in ENGINES:
-            raise ValueError("Use template's native toolchain: " + hint.group(1))
-        return hint.group(1).lower()
-    active = visible(raw)
-    if re.search(r"\\(?:usepackage|RequirePackage).*?\{[^}]*\b(?:fontspec|xeCJK|unicode-math)\b", active):
-        return "xelatex"
-    return "pdflatex"
-
-
-def diagnostics(raw):
-    found = []
-    seen = set()
-    lines = raw.splitlines()
-    for i, line in enumerate(lines, 1):
-        if re.search(r"\bInfo:", line):
+def audit(root, graph):
+    labels, bibitems = defaultdict(list), defaultdict(list)
+    cmds = graph["commands"]
+    for item in cmds:
+        if item["type"] in ("label", "bibitem") and item["args"]:
+            (labels if item["type"] == "label" else bibitems)[item["args"][0]].append(item)
+    files = sorted({e["target"] for e in graph["include_edges"] if e["type"] in BIBS})
+    bib = citations.collect(root, files)
+    all_bib = {key: bib.get(key, []) + bibitems.get(key, []) for key in bib.keys() | bibitems.keys()}
+    report = {key: graph[key] for key in ("main", "include_edges", "missing_inputs", "manual")}
+    report.update(sources_scanned=sorted(graph["files"]), bibliography_files=files,
+                  duplicate_labels={k: entries for k, entries in labels.items() if len(entries) > 1},
+                  duplicate_bib_keys={k: entries for k, entries in all_bib.items() if len(entries) > 1},
+                  undefined_refs=[], missing_keys=[])
+    for item in cmds:
+        kind = item["type"]
+        if kind not in REFS | CITES:
             continue
-        for kind, pattern in MARKERS:
-            if re.search(pattern, line, re.I):
-                clean = line.strip()
-                if (kind, clean) not in seen:
-                    seen.add((kind, clean))
-                    item = {"kind": kind, "log_line": i, "message": clean[:700]}
-                    location = re.match(r"^(.+\.(?:tex|ltx|cls|sty|def|bib)):(\d+):", clean, re.I)
-                    if location:
-                        item.update(file=location.group(1), line=int(location.group(2)))
-                    if kind in {"macro", "alignment", "math-or-group", "missing-input", "error"}:
-                        item["context"] = "\n".join(lines[i:i + 4])[:600]
-                    found.append(item)
-                break
-    return found
+        for key in citations.keys(item) or [""]:
+            if key == "*" and kind == "nocite":
+                continue
+            if not literal(key):
+                report["manual"].append(dict(item, key=key, reason="Dynamic reference key"))
+            elif kind in REFS and key not in labels:
+                field = "manual" if any(c["type"] == "externaldocument" for c in cmds) else "undefined_refs"
+                report[field].append(dict(item, key=key, reason="No matching local label"))
+            elif kind in CITES and key not in all_bib:
+                report["missing_keys"].append(dict(item, key=key))
+    flags = ("missing_inputs", "manual", "duplicate_labels", "duplicate_bib_keys", "undefined_refs", "missing_keys")
+    report["status"] = "review" if any(report[key] for key in flags) else "checked"
+    return report
 
 
-def state(folder, stem):
-    # Include nested chapter aux files and job navigation files; exclude log/PDF clocks.
-    files = set(folder.rglob("*.aux"))
-    files.update(folder / (stem + ext) for ext in AUX)
-    return {f.relative_to(folder).as_posix(): digest(f) for f in sorted(files) if f.is_file()}
+def choose_engine(args, graph):
+    requested = args.engine or magic(graph["files"][graph["main"]]).get("program")
+    if requested:
+        requested = requested.lower().strip()
+        if requested not in ENGINES:
+            raise ValueError(f"Unsupported explicit TeX engine: {requested}")
+        return requested, "explicit --engine" if args.engine else "main-file TeX program directive"
+    packages = {Path(x.strip()).stem for i in graph["commands"] if i["type"] in PACKAGES | CLASSES
+                for value in i["args"] for x in value.split(",")}
+    if "xeCJK" in packages:
+        return "xelatex", "reachable xeCJK declaration"
+    if packages & {"fontspec", "unicode-math", "ctex", "ctexart", "ctexrep", "ctexbook", "ctexbeamer"}:
+        engine = next((e for e in ("xelatex", "lualatex") if shutil.which(e)), "xelatex")
+        return engine, "reachable Unicode TeX dependency"
+    return "pdflatex", "standard PDF LaTeX project"
 
 
-def cause(issues, project, main, loaded):
-    relevant = [d for d in issues if d["kind"] in {
-        "permission", "backend-runtime", "missing-input", "font", "package-options",
-        "macro", "alignment", "math-or-group", "error"}]
-    if not relevant:
-        return None
-    lead = next((d for d in relevant if d["kind"] != "error"), relevant[0])
-    if lead["kind"] == "missing-input" and "file" not in lead:
-        miss = re.search(r"(?:File\s+[\x27\x22\x60]([^\x27\x22\x60]+)[\x27\x22\x60]\s+not found|"
-                         r"(?:database|style) file\s+([^\s]+))", lead["message"], re.I)
-        if miss:
-            name = (miss[1] or miss[2]).strip()
-            uses = re.compile(r"\\(?:usepackage|RequirePackage|documentclass|LoadClass|input|include|"
-                              r"includegraphics|bibliography|addbibresource|bibliographystyle)"
-                              r"\*?\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}")
-            sites = []
-            for file in sorted(set(loaded) | {main}):
-                if not under(file, project) or file.suffix.lower() not in {".tex", ".ltx", ".sty", ".cls"} or not file.is_file():
-                    continue
-                source = visible(read(file))
-                for use in uses.finditer(source):
-                    if any(n.strip() in {name, str(Path(name).with_suffix(""))} for n in use[1].split(",")):
-                        sites.append({"file": file.relative_to(project).as_posix(),
-                                      "line": source.count("\n", 0, use.start()) + 1})
-            lead["import_sites"] = sites
-            if len(sites) == 1:
-                lead.update(sites[0], location_basis="unique matching import in loaded project sources")
-    return {"candidate": lead, "other_messages": [d["log_line"] for d in relevant if d is not lead],
-            "note": "Confirm the candidate against its definition/import and original log."}
-
-
-def bibliography_jobs(aux, bcf):
-    if bcf.is_file():
-        control = ET.parse(bcf)
-        names = [n.text for n in control.iter() if n.tag.rsplit("}", 1)[-1] == "datasource" and n.text]
-        return [("biber", aux.stem, digest(bcf), names)]
-    files = list(aux_files(aux, aux.parent))
-    jobs = []
-    for path, raw in files:
-        names = re.findall(r"\\bibdata\{([^}]+)\}", raw)
-        if not names:
-            continue
-        job = path.relative_to(aux.parent).with_suffix("").as_posix()
-        # A root bibliography also reads citations from its included children.
-        content = "\n".join(text for _, text in files) if path == aux else raw
-        sig = "\n".join(re.findall(r"\\(?:citation|bibdata|bibstyle)\{[^}]*\}", content))
-        jobs.append(("bibtex", job, sig, [n.strip() for group in names for n in group.split(",")]))
-    return jobs
-
-
-def bib_source(name, work):
-    name = name if name.lower().endswith(".bib") else name + ".bib"
-    if (work / name).is_file():
-        return True
-    tool = shutil.which("kpsewhich")
-    if tool:
-        p = subprocess.run([tool, name], cwd=work, stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, timeout=5)
-        return p.returncode == 0 and bool(p.stdout.strip())
-    return False
-
-
-def dependencies(fls, cwd, project):
-    rows = []
-    seen = set()
-    if not fls.exists():
-        return rows
-    for line in read(fls).splitlines():
-        if not line.startswith("INPUT "):
-            continue
-        path = (cwd / line[6:].strip()).resolve()
-        if path in seen or not path.is_file():
-            continue
-        seen.add(path)
-        local = under(path, project)
-        if local and path.suffix.lower() in (".aux", ".log", ".bbl", ".out", ".toc", ".bcf"):
-            continue
-        if not local and path.suffix.lower() not in (".cls", ".sty", ".clo", ".def", ".fd", ".fmt", ".pfb", ".tfm", ".otf", ".ttf", ".map"):
-            continue
-        rows.append({"file": path.relative_to(project).as_posix() if local else str(path),
-                     "project": local, "sha256": digest(path)})
-    return rows
-
-
-def bib_dependencies(blg, work, tree):
-    if not blg.is_file():
-        return []
-    names = re.findall(r"(?:Database file #\d+:|The style file:)\s*(.+)$", read(blg), re.M)
-    names += re.findall(r"Found BibTeX data source ['\"]([^'\"]+)['\"]", read(blg))
-    rows = []
-    lookup = shutil.which("kpsewhich")
-    for name in sorted(set(n.strip() for n in names)):
-        file = (work / name).resolve()
-        if not file.is_file() and lookup:
-            probe = subprocess.run([lookup, name], cwd=work, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, timeout=5)
-            match = probe.stdout.decode("utf-8", "replace").strip()
-            if match:
-                file = (work / match).resolve()
-        if file.is_file():
-            local = under(file, tree)
-            rows.append({"file": file.relative_to(tree).as_posix() if local else str(file),
-                         "project": local, "sha256": digest(file)})
-        else:
-            rows.append({"reported_name": name, "note": "backend path not independently resolved"})
-    return rows
-
-
-def run_build(args, record, report):
-    root = Path(args.project).resolve(strict=True)
-    if not root.is_dir() or under(record, root):
-        raise ValueError("record must be outside the source project")
-    if args.main:
-        main = (root / args.main).resolve(strict=True)
+def record_dir(requested, root):
+    path = Path(requested).resolve()
+    if path == root or path in root.parents:
+        path = Path(tempfile.mkdtemp(prefix="tex-build-", dir=path))
     else:
-        choices = candidates(root)
-        targets = [c for c in choices if c["root_hint"]] or [c for c in choices if not c["included"]]
-        if len(targets) != 1:
-            raise ValueError("Select --main; candidates: " + str(choices))
-        main = root / targets[0]["main"]
-    if not under(main, root) or not main.is_file():
-        raise ValueError("main must belong to project")
-    main_rel = main.relative_to(root)
-    if args.recipe == "latexmk-ps" and args.engine:
-        raise ValueError("latexmk-ps uses the template's latex/DVI/PS chain; omit --engine")
-    engine = args.engine or ("latex" if args.recipe == "latexmk-ps" else incoming_engine(root, main_rel))
-    cwd = (root / args.cwd).resolve() if args.cwd else main.parent
-    if not cwd.is_dir() or not under(cwd, root):
-        raise ValueError("Invalid --cwd")
-    report.update(main=main_rel.as_posix(), cwd=cwd.relative_to(root).as_posix(), engine=engine,
-                  recipe=args.recipe)
-    tool = shutil.which(engine)
-    if not tool:
-        raise RuntimeError("Missing engine " + engine)
-    tree = record / "project"
-    if any(p.is_symlink() for p in root.rglob("*")):
-        raise ValueError("Materialize project symlinks into a self-contained work copy first")
-    shutil.copytree(root, tree, ignore=shutil.ignore_patterns(".git", "__pycache__"))
-    work = tree / cwd.relative_to(root)
-    stem = main.stem
-    output_dir = (work / args.output_dir).resolve()
-    if not under(output_dir, tree) or (args.recipe == "direct" and output_dir != work):
-        raise ValueError("Use an in-project output directory with a latexmk recipe")
-    def product(extension):
-        return output_dir / (stem + extension)
-    # Snapshot the bytes that will be compiled, before compilers write into the copy.
-    report["source_files"] = {p.relative_to(tree).as_posix(): digest(p)
-                              for p in sorted(tree.rglob("*")) if p.is_file()
-                              and not p.name.endswith(TRANSIENT) and p.suffix.lower() not in {".log", ".out"}
-                              and p != product(".pdf")}
-    # xr/externaldocument may legitimately consume an author-supplied aux tree.
-    external = set()
-    for src in tree.rglob("*.tex"):
-        for ext in re.findall(r"\\externaldocument\s*(?:\[[^\]]*\]\s*)?\{([^\\{}]+)\}", visible(read(src))):
-            for folder in {work, src.parent}:
-                p = (folder / (ext + ".aux")).resolve()
-                if under(p, tree) and p.is_file():
-                    external.update(f for f, _ in aux_files(p, p.parent))
-    for f in tree.rglob("*"):
-        if f.is_file() and f not in external and (f.name.endswith(TRANSIENT) or
-                             (f.parent == output_dir and f.name in {stem + ext for ext in (".log", ".pdf", ".out", ".dvi", ".xdv")})):
-            f.unlink()
-    # Keep publisher outputs until the actual backend inputs are known.
-    for extension in (".idx", ".ilg"):
-        if product(extension).is_file():
-            product(extension).unlink()
-    for extension in (".glo", ".acn", ".glg", ".alg"):
-        if product(extension).is_file():
-            product(extension).unlink()
-    env = dict(os.environ)
-    if os.name == "nt" and args.recipe != "direct" and output_dir != work:
-        # MSYS Perl may hand native BibTeX /c/... paths after latexmk changes directory.
-        # Keep the original project search directory in native Windows syntax as well.
-        for variable in ("BIBINPUTS", "BSTINPUTS"):
-            env[variable] = work.as_posix() + os.pathsep + env.get(variable, "")
-    started = time.monotonic()
-    versions = {}
-    def version(exe):
-        if exe not in versions:
-            try:
-                v = subprocess.run([exe, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   timeout=min(args.seconds, 30), env=env)
-                lines = v.stdout.decode("utf-8", "replace").splitlines()
-                identifier = re.compile(r"(?:MiKTeX-|^This is |^biber (?:version|\d)|TeX Live)", re.I)
-                versions[exe] = ([line for line in lines if identifier.search(line)] or lines)[:2]
-            except subprocess.TimeoutExpired:
-                versions[exe] = ["Version probe timed out"]
-    report.update(main=main_rel.as_posix(), cwd=cwd.relative_to(root).as_posix(), engine=engine,
-                  versions=versions, source_date_epoch=env.get("SOURCE_DATE_EPOCH"), steps=[])
-    version(tool)
-    def step(command, extension, log_stem=None):
-        i = len(report["steps"]) + 1
-        label = "{:02d}-{}".format(i, Path(command[0]).stem)
-        tick = time.monotonic()
-        remaining = args.seconds - (tick - started)
-        if remaining <= 0:
-            raise TimeoutError("Build budget exhausted")
-        timed_out = False
+        path.mkdir(parents=True, exist_ok=False)
+    (path / ".tex-evidence-record").touch()
+    (path / "logs").mkdir()
+    return path
+
+
+def source_paths(root, output_pdf, preserve=(), native_output_name=None):
+    preserved = set(preserve)
+    for path in tree(root):
+        rel = path.relative_to(root).as_posix()
+        generated = path.suffix in GENERATED or any(path.name.endswith(e) for e in (".run.xml", ".synctex.gz"))
+        recipe_pdf = native_output_name and path.name == native_output_name and rel not in preserved
+        if rel != output_pdf and not recipe_pdf and (not generated or rel in preserved):
+            yield path
+
+
+def kpse(relative, cwd):
+    executable = shutil.which("kpsewhich")
+    if executable:
         try:
-            proc = subprocess.run(command, cwd=work, env=env, stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=remaining)
-            out, code = proc.stdout, proc.returncode
-        except subprocess.TimeoutExpired as exc:
-            out, code, timed_out = exc.stdout or b"", None, True
-        transcript = label + ".stdout.txt"
-        (record / transcript).write_bytes(out)
-        native = output_dir / ((log_stem or stem) + extension)
-        log = transcript
-        if native.is_file():
-            log = label + extension
-            shutil.copyfile(native, record / log)
-        issues = diagnostics(read(record / log))
-        if code != 0 and log != transcript:
-            # Some engines emit file system and font-cache failures only on stderr.
-            original = {d["message"] for d in issues}
-            for diagnostic in diagnostics(read(record / transcript)):
-                if diagnostic["message"] not in original:
-                    diagnostic["transcript"] = transcript
-                    issues.append(diagnostic)
-        entry = {"command": command, "exit": code, "seconds": round(time.monotonic()-tick, 3),
-                 "stdout": transcript, "log": log, "diagnostics": issues, "timeout": timed_out}
-        report["steps"].append(entry)
-        report["diagnostics"] = issues
-        if code != 0:
-            fls = product(".fls")
-            loaded = [(work / line[6:].strip()).resolve() for line in read(fls).splitlines()
-                      if line.startswith("INPUT ")] if fls.is_file() else []
-            report["root_cause"] = cause(issues, tree, tree / main_rel, loaded)
-        dump(record / "build.json", report)
-        if code != 0:
-            raise RuntimeError("Timeout" if timed_out else "Command failed; see " + log)
-        return {d["kind"] for d in issues}
-    main_arg = os.path.relpath(tree / main_rel, work)
-    command = [tool, "-interaction=nonstopmode", "-file-line-error", "-halt-on-error",
-               "-no-shell-escape", "-recorder"]
-    if any("miktex" in s.lower() for s in versions[tool]):
-        command.append("-disable-installer")
-    command.append(main_arg)
-    previous, signatures = None, {}
-    pdf = product(".pdf")
-    issues_by_job = {}
-    report["provided_bibliographies"] = []
-    touched_bibs = set()
-    printed_index = False
-    index_read = False
-    if args.recipe != "direct":
-        mk = shutil.which("latexmk")
-        if not mk:
-            raise RuntimeError("Missing latexmk for selected template recipe")
-        flag = "-pdfps" if args.recipe == "latexmk-ps" else {
-            "pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}[engine]
-        native = [mk, flag, "-interaction=nonstopmode", "-file-line-error", "-halt-on-error", "-recorder"]
-        if args.output_dir != ".":
-            native.append("-outdir=" + args.output_dir)
-        if args.bibliography == "supplied":
-            native.append("-bibtex-")
-        version(mk)
-        kinds = step(native + [main_arg], ".log")
-        transcript = read(record / report["steps"][-1]["stdout"])
-        report["backend_runs"] = re.findall(r"(?im)^.*?applying rule ['`]([^'`]+)['`]", transcript)
-        report["converged"] = "rerun" not in kinds
-        for blg in sorted(output_dir.rglob("*.blg")):
-            job = blg.relative_to(output_dir).with_suffix("").as_posix()
-            touched_bibs.add(job)
-            issues_by_job[("native", job)] = diagnostics(read(blg))
-    for _ in range(args.passes if args.recipe == "direct" else 0):
-        kinds = step(command, ".log")
-        ran_backend = False
-        for backend, job, signature, names in bibliography_jobs(product(".aux"), product(".bcf")):
-            key = (backend, job)
-            if signatures.get(key) == signature:
-                continue
-            signatures[key] = signature
-            bbl = work / (job + ".bbl")
-            if args.bibliography == "supplied" and not bbl.is_file():
-                raise RuntimeError("Requested publisher bibliography is missing: " + job + ".bbl")
-            if bbl.is_file() and (args.bibliography == "supplied" or
-                                  (names and not any(bib_source(n, work) for n in names))):
-                report["provided_bibliographies"].append({"job": job, "declared_databases": names,
-                                                         "sha256": digest(bbl), "mode": args.bibliography})
-                continue
-            exe = shutil.which(backend)
-            if not exe:
-                raise RuntimeError("Missing bibliography backend " + backend)
-            version(exe)
-            step([exe, job], ".blg", job)
-            touched_bibs.add(job)
-            issues_by_job[key] = report["diagnostics"]
-            ran_backend = True
-        idx = product(".idx")
-        index_missing = "No file " + stem + ".ind." in read(product(".log"))
-        fls = product(".fls")
-        index_read = fls.is_file() and any(
-            (work / line[6:].strip()).resolve() == product(".ind")
-            for line in read(fls).splitlines() if line.startswith("INPUT ") and line.endswith(".ind"))
-        printed_index |= index_missing or index_read or args.index == "standard"
-        if args.index != "off" and printed_index and idx.is_file() and idx.stat().st_size:
-            signature = digest(idx)
-            if signature != signatures.get(("makeindex", stem)):
-                exe = shutil.which("makeindex")
-                if not exe:
-                    raise RuntimeError("Missing makeindex; use the template's required index recipe")
-                if args.index == "auto" and any(list(tree.rglob("*" + ext)) for ext in (".ist", ".xdy")):
-                    raise RuntimeError("Index style present; use the template recipe or explicitly choose --index standard")
-                # MakeIndex has no portable --version; the .ilg identifies its version.
-                step([exe, idx.name], ".ilg")
-                versions[exe] = read(product(".ilg")).splitlines()[:1] if product(".ilg").exists() else []
-                issues_by_job[("makeindex", stem)] = report["diagnostics"]
-                signatures[("makeindex", stem)] = signature
-                ran_backend = True
-        glossary_units = re.findall(r"\\@newglossary\s*\{[^}]*\}\{([\w-]+)\}\{([\w-]+)\}\{([\w-]+)\}",
-                                    read(product(".aux")) if product(".aux").is_file() else "")
-        active_units = [(logext, out, product("." + src)) for logext, out, src in glossary_units
-                        if product("." + src).is_file() and product("." + src).stat().st_size]
-        if args.glossaries == "auto" and active_units:
-            signature = [(src.name, digest(src)) for _, _, src in active_units]
-            if signatures.get(("glossary", stem)) != signature:
-                exe = shutil.which("makeglossaries")
-                if not exe:
-                    raise RuntimeError("Missing makeglossaries; use the template's glossary recipe")
-                step([exe, stem], "." + active_units[0][0])
-                for logext, out, _ in active_units:
-                    if not product("." + out).is_file():
-                        raise RuntimeError("Glossary tool did not create " + stem + "." + out)
-                    if product("." + logext).is_file():
-                        issues_by_job[("glossary", out)] = diagnostics(read(product("." + logext)))
-                signatures[("glossary", stem)] = signature
-                ran_backend = True
-        if ran_backend:
-            previous = None
-            continue
-        current = state(work, stem)
-        if current == previous and "rerun" not in kinds:
-            report["converged"] = True
-            break
-        previous = current
-    report["dependencies"] = dependencies(product(".fls"), work, tree)
-    report["external_aux_inputs"] = [{"file": p.relative_to(tree).as_posix(), "sha256": digest(p)}
-                                     for p in sorted(external)]
-    report["class_package_versions"] = [line.strip() for line in read(product(".log")).splitlines()
-                                        if line.startswith(("Document Class:", "Package:"))]
-    report["font_inputs"] = [item["file"] for item in report["dependencies"]
-                             if Path(item["file"]).suffix.lower() in {".otf", ".ttf", ".pfb", ".tfm"}]
-    report["bibliography_inputs"] = [item for job in sorted(touched_bibs)
-                                     for item in bib_dependencies(output_dir / (job + ".blg"), work, tree)]
-    report["diagnostics"] = report.get("diagnostics", []) + [d for ds in issues_by_job.values() for d in ds]
-    if printed_index and (not product(".ind").is_file() or not index_read):
-        report["diagnostics"].append({"kind": "index-output", "message": "Requested index not read by final TeX pass"})
-    report["interface"] = interface(product(".aux"), report["dependencies"], tree)
-    if args.bindings:
-        checks = json.loads(Path(args.bindings).read_text(encoding="utf-8-sig"))
-        if not isinstance(checks, list) or any(not isinstance(s, dict) or
-                s.get("type", "object") not in {"object", "citation"} for s in checks):
-            raise ValueError("--bindings expects an array of object or citation checks")
-        report["bindings"] = expectations([s for s in checks if s.get("type") != "citation"], report["interface"])
-        citations = [s for s in checks if s.get("type") == "citation"]
-        if citations:
-            dbs = {tree / d["file"] for d in report["bibliography_inputs"]
-                   if d.get("project") and d["file"].lower().endswith(".bib")}
-            bbls = {(work / line[6:].strip()).resolve() for line in read(product(".fls")).splitlines()
-                    if line.startswith("INPUT ") and line.strip().lower().endswith(".bbl")}
-            bbls = sorted(p for p in bbls if under(p, tree) and p.is_file())
-            for spec in citations:
-                report["bindings"].append(check_citation(spec, report["interface"], sorted(dbs), bbls, tree))
-        if any(row["status"] != "match" for row in report["bindings"]):
-            report["diagnostics"].append({"kind": "compatibility", "message": "Inspect expected object and call bindings"})
-    if args.baseline:
-        report["compatibility"] = compare(Path(args.baseline).resolve(strict=True), report["interface"])
-        if report["compatibility"]["needs_review"]:
-            report["diagnostics"].append({"kind": "compatibility", "message": "Inspect changes to objects, calls and loaded sources"})
-    if not pdf.is_file() or not pdf.read_bytes().startswith(b"%PDF-"):
-        raise RuntimeError("No fresh PDF")
-    report.update(pdf=pdf.relative_to(record).as_posix(), pdf_sha256=digest(pdf))
-    review = {"unresolved", "duplicate", "layout", "font", "backend-warning", "error", "missing-input",
-              "index-entry", "index-output", "missing-product", "compatibility", "package-options"}
-    report["status"] = ("ok" if report.get("converged") and
-                        not any(d["kind"] in review for d in report["diagnostics"]) else "review")
+            test = subprocess.run([executable, relative], cwd=cwd, capture_output=True, timeout=3)
+            candidate = Path(os.fsdecode(test.stdout).strip())
+            if test.returncode == 0 and candidate.is_file():
+                return candidate.resolve()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return None
 
 
-def main():
+def stop_job(process):
+    if os.name == "nt":
+        taskkill = shutil.which("taskkill")
+        if taskkill:
+            try:
+                subprocess.run([taskkill, "/PID", str(process.pid), "/T", "/F"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        if process.poll() is None:
+            process.kill()
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    process.wait(timeout=5)
+
+
+def diagnose(text, cwd, work, graph):
+    file_line = re.search(r"(?m)^(.+?\.(?:tex|ltx|sty|cls|bib|aux)):(\d+):\s*(.+)", text)
+    tex_error = re.search(r"(?m)^!\s*(.+)", text)
+    hit = min((m for m in (file_line, tex_error) if m is not None), key=lambda m: m.start(), default=None)
+    located = hit is not None and hit is file_line
+    message = hit.group(3 if located else 1).strip() if hit else text.strip().split("\n")[-1][:500]
+    tail = text[hit.end():hit.end() + 500] if hit else ""
+    combined = message + " " + tail
+    categories = [
+        (r"permission denied|write18|access is denied|can.t write|sharing violation|拒绝访问|RegCreateKeyExW|CreateDirectoryW|Result:\s*5\b",
+         "permission", "Use a writable isolated build directory and check file locks."),
+        (r"fontspec error|font.*(?:cannot be found|not found|not loadable)|metric.*not found",
+         "missing_font", "Locate the exact requested font, or use a template-approved substitute."),
+        (r"File .* not found|I can.t find file|No such file|could not open",
+         "missing_input", "Install the requested class/package or restore the exact declared input."),
+        (r"undefined control sequence", "undefined_command", "Check the command spelling and defining package at this source line."),
+        (r"option clash", "package_options", "Consolidate options before the package is first loaded."),
+        (r"missing \$|extra \}|runaway argument|missing \}|ended by",
+         "math_or_group", "Check delimiters and groups at and before the reported location."),
+        (r"alignment tab|misplaced \\noalign", "alignment", "Check physical columns and escaped ampersands."),
+        (r"perl", "missing_perl", "Make Perl available for the specified latexmk recipe."),
+    ]
+    code, fix = next(((code, fix) for pattern, code, fix in categories if re.search(pattern, combined, re.I)),
+                     ("tex_error", "Read the first source diagnostic and its actual input chain."))
+    result = {"code": code, "message": message, "recovery": fix}
+    if located:
+        path = (cwd / file_line[1]).resolve()
+        result.update(file=path.relative_to(work).as_posix() if path.is_relative_to(work) else str(path),
+                      line=int(file_line[2]))
+    else:
+        named = re.search(r"""[`'"]([^`'"]+\.(?:sty|cls|tex|pdf|bib))['"]""", combined)
+        if named:
+            stem = Path(named[1]).stem
+            declarations = [i for i in graph["commands"] if any(
+                Path(value.strip()).stem == stem for arg in i["args"] for value in arg.split(",")
+                if literal(value.strip()))]
+            if len(declarations) == 1:
+                result.update(file=declarations[0]["file"], line=declarations[0]["line"])
+    if result["code"] == "tex_error" and "fresh TeX installation" in text:
+        result.update(code="uninitialized_distribution", message="TeX distribution requires initial setup",
+                      recovery="Initialize a writable user configuration and package database for the installed TeX distribution.")
+    return result
+
+
+class Build:
+    def __init__(self, args, root, cwd, graph):
+        self.args, self.graph = args, graph
+        self.record = record_dir(args.record, root)
+        self.work = self.record / "project"
+        self.main = graph["main"]
+        self.cwd = self.work / cwd.relative_to(root)
+        self.entry = (self.work / self.main).relative_to(self.cwd).as_posix() if (self.work / self.main).is_relative_to(self.cwd) else os.path.relpath(self.work / self.main, self.cwd)
+        self.stem = Path(self.main).stem
+        self.job = self.cwd / self.stem
+        self.pdf = self.job.with_suffix(".pdf") if "." not in self.stem else self.cwd / (self.stem + ".pdf")
+        self.deadline = time.monotonic() + args.seconds
+        self.signatures = {}
+        self.generated = {}
+        self.engine = None
+        self.report = {"status": "failed", "converged": False, "main": self.main,
+                       "cwd": cwd.relative_to(root).as_posix(), "requested_recipe": args.recipe,
+                       "steps": [], "diagnostics": [], "versions": {}, "source_files": {},
+                       "pdf": None, "pdf_sha256": None, "dependencies": {}, "bindings": []}
+        self.root = root
+        self.original_cwd = cwd
+
+    def named(self, ext):
+        return self.job.parent / (self.job.name + ext)
+
+    def prepare(self):
+        keep = set(self.args.preserve)
+        for name in keep:
+            if not within(self.root, name).is_file():
+                raise ValueError(f"Preserved input missing: {name}")
+        for item in self.graph["commands"]:
+            if item["type"] != "externaldocument" or not item["args"]:
+                continue
+            aux = resolve(self.root, self.original_cwd, self.root / item["file"], item["args"][0], ".aux")
+            if aux:
+                keep.add(aux.relative_to(self.root).as_posix())
+        if self.args.bibliography == "supplied" or not any(c["type"] in BIBS for c in self.graph["commands"]):
+            for rel in (self.named(".bbl").relative_to(self.work).as_posix(),):
+                if (self.root / rel).is_file():
+                    keep.add(rel)
+        pdf_rel = self.pdf.relative_to(self.work).as_posix()
+        native_output_name = self.pdf.name if self.args.recipe in {"latexmk", "latexmk-ps"} else None
+        if native_output_name:
+            for cmd in self.graph["commands"]:
+                if cmd["type"] == "includegraphics" and cmd["args"]:
+                    image = resolve(self.root, self.original_cwd, self.root / cmd["file"], cmd["args"][0], ".pdf")
+                    if image and image.name == native_output_name:
+                        keep.add(image.relative_to(self.root).as_posix())
+        self.report.update(source_policy={"exclude_pdf": pdf_rel, "preserve": sorted(keep),
+                                          "native_output_name": native_output_name},
+                           preserved_inputs=sorted(keep))
+        files = list(source_paths(self.root, pdf_rel, keep, native_output_name))
+        self.report["source_files"] = inventory(self.root, files)
+        for path in files:
+            target = self.work / path.relative_to(self.root)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+        for p in tree(self.root):
+            if p.relative_to(self.root).as_posix() not in self.report["source_files"]:
+                self.report.setdefault("excluded_files", []).append(p.relative_to(self.root).as_posix())
+        for edge in self.graph["include_edges"]:
+            if edge["type"] != "include":
+                continue
+            value = edge["args"][0].removesuffix(".tex")
+            destination = (self.cwd / (value + ".aux")).resolve()
+            if not destination.is_relative_to(self.work):
+                raise ValueError(f"Include AUX would escape the isolated project: {value}")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+
+    def issue(self, code, message, recovery=None):
+        self.report["diagnostics"].append(dict(code=code, message=message, recovery=recovery))
+
+    def run(self, command, name, logs=(), step_cwd=None, cap=None):
+        executable = shutil.which(command[0])
+        output = self.record / "logs" / (name + ".stdout.txt")
+        started = time.monotonic()
+        row = {"command": [executable or command[0], *command[1:]], "name": name,
+               "cwd": str(step_cwd or self.cwd), "stdout": output.relative_to(self.record).as_posix(),
+               "exit": None, "timeout": False, "log": None}
+        try:
+            with output.open("wb") as stream:
+                if not executable:
+                    row["error"] = f"Executable missing: {command[0]}"
+                elif started >= self.deadline:
+                    row["timeout"] = True
+                    row["error"] = "Build deadline exhausted"
+                else:
+                    # Direct logging keeps live output available and avoids waiting for pipe
+                    # handles inherited by the native recipe's child processes.
+                    process = subprocess.Popen(row["command"], cwd=step_cwd or self.cwd,
+                                               stdin=subprocess.DEVNULL, stdout=stream,
+                                               stderr=subprocess.STDOUT, start_new_session=os.name != "nt")
+                    remaining = max(0, self.deadline - time.monotonic())
+                    try:
+                        row["exit"] = process.wait(timeout=min(remaining, cap or remaining))
+                    except subprocess.TimeoutExpired:
+                        row["timeout"] = True
+                        row["error"] = "Tool version probe timed out" if cap else "Build deadline exhausted"
+                        stop_job(process)
+                        row["terminated_exit"] = process.returncode
+        except OSError as exc:
+            row["error"] = str(exc)
+        except subprocess.TimeoutExpired:
+            row["error"] = "Timed out while stopping this build's process tree"
+        finally:
+            row["seconds"] = round(time.monotonic() - started, 3)
+            native = []
+            for log in logs:
+                if log.is_file():
+                    saved = output.parent / (name + "-" + log.name)
+                    shutil.copyfile(log, saved)
+                    native.append(saved.relative_to(self.record).as_posix())
+            row["native_files"] = native
+            row["log"] = native[0] if native else None
+            self.report["steps"].append(row)
+        return row, output.read_text(encoding="utf-8", errors="replace") if output.is_file() else ""
+
+    def version(self, tool):
+        if tool in self.report["versions"] or not shutil.which(tool):
+            return
+        flag = "-version" if tool in ("makeindex", "dvips") else "--version"
+        row, out = self.run([tool, flag], "version-" + tool, cap=4)
+        self.report["versions"][tool] = next((line.strip() for line in out.splitlines()
+                                              if re.search(r"\d+\.\d+", line)), None)
+        if row.get("error"):
+            self.report["versions"][tool] = row["error"]
+
+    def backend(self, tool, job, inputs, command, output, log, cwd=None, signature=None):
+        key = (tool, job)
+        files = [p for p in inputs if p and p.is_file()]
+        stamp = (signature, tuple((str(p), sha(p)) for p in files))
+        if self.signatures.get(key) == stamp:
+            return False
+        self.signatures[key] = stamp
+        existed = output.is_file()
+        if existed and output.relative_to(self.work).as_posix() not in self.report["preserved_inputs"]:
+            output.unlink()
+            self.generated.pop(output.resolve(), None)
+        if not shutil.which(tool):
+            self.issue("missing_backend", f"{tool} is needed for {job}",
+                       f"Install {tool} and rebuild the same source tree.")
+            return existed
+        if tool not in {"biber", "bibtex", "makeindex"}:
+            self.version(tool)
+        row, text = self.run(command, tool + "-" + str(len(self.report["steps"])), (log,), cwd)
+        self.tool_versions(handoff.decoded(log) if log.is_file() else text)
+        valid = output.is_file() and output.stat().st_size > 0
+        if row["exit"] != 0 or not valid:
+            if output.relative_to(self.work).as_posix() not in self.report["preserved_inputs"]:
+                output.unlink(missing_ok=True)
+            code = "empty_backend_product" if row["exit"] == 0 else "backend_failure"
+            detail = f"No nonempty {output.name} was generated" if row["exit"] == 0 else row.get("error") or text.strip()[-700:]
+            self.issue(code, f"{tool} failed for {job}: {detail}",
+                       "Check the archived backend log and its actual database, style or index inputs.")
+            return existed
+        self.generated[output.resolve()] = {"tool": tool, "sha256": sha(output),
+                                            "inputs": [str(p) for p in files]}
+        return True
+
+    def biber_job(self, bcf):
+        try:
+            control = ET.parse(bcf).getroot()
+        except ET.ParseError as exc:
+            self.issue("bibliography_control", f"Incomplete Biber control: {exc}")
+            return False
+        sources = dict.fromkeys(e.text.strip() for e in control.iter()
+                                if e.tag.split("}")[-1] == "datasource" and e.text and e.text.strip())
+        databases, missing = [], []
+        for name in sources:
+            local = (self.cwd / name).resolve()
+            if local.is_relative_to(self.work) and local.is_file():
+                databases.append(local)
+            else:
+                missing.append(name)
+        self.report["interface"]["biber_control"] = {
+            "file": bcf.relative_to(self.work).as_posix(), "attributes": control.attrib,
+            "datasources": list(sources), "resolved": [p.relative_to(self.work).as_posix() for p in databases],
+        }
+        unreadable = []
+        for path in databases:
+            try:
+                with path.open("rb") as stream:
+                    stream.read(1)
+            except OSError:
+                unreadable.append(str(path.relative_to(self.work)))
+        if missing or unreadable:
+            self.issue("bibliography_database", f"Biber databases not available: {missing}; unreadable: {unreadable}",
+                       "Restore readable databases at the paths named in the BCF and rebuild from the project root.")
+            product = self.named(".bbl")
+            if product.resolve() in self.generated:
+                product.unlink(missing_ok=True)
+                self.generated.pop(product.resolve(), None)
+                return True
+            return False
+        return self.backend("biber", self.stem, [bcf, *databases], ["biber", self.stem],
+                            self.named(".bbl"), self.named(".blg"))
+
+    def backends(self, aux_files, log):
+        aux = self.named(".aux")
+        bcf = self.named(".bcf")
+        changed = False
+        if self.args.bibliography != "supplied" and bcf.is_file():
+            changed |= self.biber_job(bcf)
+        elif self.args.bibliography != "supplied":
+            for p in sorted(aux_files):
+                text = handoff.decoded(p)
+                if r"\bibdata" not in text:
+                    continue
+                control = []
+                queue = [p]
+                seen = set()
+                while queue:
+                    current = queue.pop()
+                    if current in seen or current not in aux_files:
+                        continue
+                    seen.add(current)
+                    for line in handoff.decoded(current).splitlines():
+                        if line.startswith((r"\bibdata", r"\bibstyle", r"\citation")):
+                            control.append(line)
+                        include = re.match(r"\\@input\{([^{}]+)\}", line)
+                        if include:
+                            queue.append((self.cwd / include[1]).resolve())
+                inputs = []
+                for typ, names in re.findall(r"\\(bibdata|bibstyle)\{([^}]*)\}", "\n".join(control)):
+                    for name in names.split(","):
+                        local = self.cwd / (name + (".bib" if typ == "bibdata" else ".bst"))
+                        inputs.append(local if local.is_file() else kpse(local.name, self.cwd))
+                job = p.relative_to(self.cwd).with_suffix("").as_posix()
+                changed |= self.backend("bibtex", job, inputs, ["bibtex", job],
+                                        p.with_suffix(".bbl"), p.with_suffix(".blg"), signature="\n".join(control))
+        idx = self.named(".idx")
+        ind = self.named(".ind")
+        printing = bool(re.search(r"No file .+\.ind\b|[(/\\].*?\.ind\b", log))
+        if idx.is_file() and idx.stat().st_size and printing:
+            style = within(self.work, self.args.index_style) if self.args.index_style else None
+            custom = any(p.suffix in {".ist", ".xdy"} for p in tree(self.work))
+            multi = "imakeidx" in log or "splitidx" in log
+            if ind.relative_to(self.work).as_posix() in self.report["preserved_inputs"]:
+                self.report["interface"]["index"] = "supplied"
+            elif (custom or multi) and not style:
+                self.issue("index_recipe", "Index style or multi-index package needs its template recipe.",
+                           "Read the template recipe and specify it or use --index-style for one MakeIndex job.")
+            else:
+                command = ["makeindex", "-o", ind.name, "-t", self.named(".ilg").name]
+                if style:
+                    command.extend(["-s", os.path.relpath(style, self.cwd)])
+                changed |= self.backend("makeindex", self.stem, [idx, style], command + [idx.name],
+                                        ind, self.named(".ilg"))
+        if aux.is_file() and r"\@newglossary" in handoff.decoded(aux):
+            glossary_inputs = [p for p in (self.named(".glo"), self.named(".acn"))
+                               if p.is_file() and p.stat().st_size]
+            glossary_print = bool(re.search(r"No file .+\.(?:gls|acr)\b|[(/\\].*?\.(?:gls|acr)\b", log))
+            if glossary_inputs and glossary_print:
+                output = self.named(".gls") if self.named(".glo") in glossary_inputs else self.named(".acr")
+                control = [line for line in handoff.decoded(aux).splitlines() if re.match(
+                    r"\\(?:@newglossary|@istfilename|@glsorder|@xdylanguage|@gls@codepage)\b", line)]
+                changed |= self.backend("makeglossaries", self.stem, glossary_inputs,
+                                        ["makeglossaries", self.stem], output, self.named(".glg"),
+                                        signature="\n".join(control))
+        return changed
+
+    def direct(self):
+        engine = self.engine
+        flags = ["-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "-recorder", "-no-shell-escape"]
+        if "miktex" in str(shutil.which(engine)).lower():
+            flags.insert(0, "--disable-installer")
+        previous, final_text = None, ""
+        for number in range(1, self.args.passes + 1):
+            aux, fls, log = (self.named(ext) for ext in (".aux", ".fls", ".log"))
+            # The stdout belongs to this invocation even if it cannot replace an old native log.
+            log.unlink(missing_ok=True)
+            fls.unlink(missing_ok=True)
+            row, stdout = self.run([engine, *flags, self.entry], f"tex-{number}", (log, fls))
+            final_text = handoff.decoded(log) if log.is_file() else stdout
+            self.tool_versions(final_text)
+            if row["exit"] != 0:
+                diagnostic = diagnose(final_text + "\n" + stdout, self.cwd, self.work, self.graph)
+                if row.get("error"):
+                    diagnostic.update(message=row["error"], code="timeout" if row["timeout"] else "process_error")
+                self.report["diagnostics"].append(diagnostic)
+                return False, final_text
+            _, _, aux_files = handoff.read_aux(aux, self.cwd, self.work)
+            if self.backends(aux_files, final_text):
+                previous = None
+                continue
+            _, outputs = handoff.recorder(fls, self.cwd)
+            state_paths = {p for p in outputs if p.is_relative_to(self.work) and p.suffix in STABLE}
+            state_paths |= aux_files | set(self.generated)
+            state = inventory(self.work, sorted(p for p in state_paths if p.is_file()))
+            if previous == state and not RERUN.search(final_text):
+                self.report["converged"] = True
+                break
+            previous = state
+        return True, final_text
+
+    def native(self, recipe):
+        choices = {"pdflatex": "-pdf", "xelatex": "-pdfxe", "lualatex": "-pdflua"}
+        route = "-pdfps" if recipe == "latexmk-ps" else choices[self.engine]
+        rc = [str(self.cwd / name) for name in RECIPES if (self.cwd / name).is_file()]
+        if rc and not self.args.use_project_rc:
+            self.issue("recipe_review", "Project latexmkrc discovered.",
+                       "Read the case recipe and use --use-project-rc only for the approved configuration.")
+            return False, ""
+        command = ["latexmk", "-norc", *[word for p in rc for word in ("-r", p)], route,
+                   "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "-recorder",
+                   "-latexoption=-no-shell-escape"]
+        if "miktex" in str(shutil.which(self.engine)).lower():
+            command.append("-latexoption=--disable-installer")
+        command.extend(["-e", f"$max_repeat={self.args.passes};", self.entry])
+        self.report["interface"]["project_rc"] = [Path(p).relative_to(self.work).as_posix() for p in rc]
+        row, stdout = self.run(command, recipe)
+        self.tool_versions(stdout)
+        files = list(tree(self.work))
+        generated = sorted(p for p in files if p.name == self.pdf.name
+                           and p.relative_to(self.work).as_posix() not in self.report["source_files"])
+        if len(generated) == 1:
+            self.pdf = generated[0]
+        recorder_candidates = [p for p in files if p.name == self.stem + ".fls"
+                               and (self.work / self.main).resolve() in handoff.recorder(p, self.cwd)[0]]
+        if len(recorder_candidates) == 1:
+            self.job = recorder_candidates[0].with_suffix("")
+        log = self.named(".log")
+        final_text = handoff.decoded(log) if log.is_file() else stdout
+        self.tool_versions(final_text)
+        archive = [self.named(ext) for ext in (".log", ".fls", ".fdb_latexmk")]
+        backend_logs = [p for p in files if p.suffix in {".blg", ".ilg", ".glg"}]
+        for path in backend_logs:
+            native_text = handoff.decoded(path)
+            self.tool_versions(native_text)
+            ext, tool = ({".ilg": (".ind", "makeindex"), ".glg": (".gls", "makeglossaries")}
+                         .get(path.suffix, (".bbl", "biber" if "This is Biber" in native_text else "bibtex")))
+            product = path.with_suffix(ext)
+            if product.is_file() and product.stat().st_size:
+                self.generated[product.resolve()] = {"tool": tool, "sha256": sha(product),
+                                                       "backend_log": path.relative_to(self.work).as_posix()}
+            else:
+                self.issue("empty_backend_product", f"Recipe has no nonempty {product.name}",
+                           "Read the archive of the actual backend diagnostic.")
+        row["native_files"] = []
+        for number, path in enumerate([*archive, *backend_logs], 1):
+            if path.is_file():
+                saved = self.record / "logs" / f"{recipe}-{number}-{path.name}"
+                shutil.copyfile(path, saved)
+                row["native_files"].append(saved.relative_to(self.record).as_posix())
+                if path == log:
+                    row["log"] = saved.relative_to(self.record).as_posix()
+        self.report["native_commands"] = [
+            {"stdout_line": i, "command_text": line.strip()}
+            for i, line in enumerate(stdout.splitlines(), 1) if re.match(r"^\s*Running ", line)
+        ]
+        if row["exit"] != 0:
+            diagnostic = diagnose(final_text + "\n" + stdout, self.cwd, self.work, self.graph)
+            if re.search(r"could not find (?:the )?script engine.*perl|perl.{0,40}(?:not found|not recognized)|"
+                         r"required script interpreter.{0,40}perl", stdout, re.I | re.S):
+                diagnostic = {"code": "missing_perl", "message": "latexmk could not start its Perl runtime",
+                              "recovery": "Install Perl for the specified latexmk recipe."}
+            elif diagnostic["code"] == "tex_error":
+                for path in backend_logs:
+                    note = re.search(r"(?im)^.*(?:couldn't open database file|"
+                                     r"Data source .* not found|ERROR - ).*$", handoff.decoded(path))
+                    if note:
+                        diagnostic = {"code": "recipe_backend_failure", "message": note[0].strip(),
+                                      "backend_log": path.relative_to(self.work).as_posix(),
+                                      "recovery": "Check the database and the working directory of this backend command."}
+                        break
+            if row.get("error"):
+                diagnostic["message"] = row["error"]
+            self.report["diagnostics"].append(diagnostic)
+            return False, final_text
+        if len(generated) != 1 or len(recorder_candidates) != 1 or not log.is_file():
+            self.issue("recipe_output_unverified",
+                       f"Recipe produced {len(generated)} candidate PDFs and {len(recorder_candidates)} matching recorders.",
+                       "Identify the requested job and actual recipe output directories before delivery.")
+            return False, final_text
+        self.report["converged"] = not RERUN.search(final_text)
+        return True, final_text
+
+    def tool_versions(self, text):
+        for tool, pattern in {
+            self.engine: r"(?m)^This is (?:pdfTeX|XeTeX|Lua(?:HB)?TeX)[^\r\n]*",
+            "biber": r"This is Biber [0-9.]+",
+            "bibtex": r"This is BibTeX[^\r\n]*",
+            "makeindex": r"This is (?:makeindex|MakeIndex)[^\r\n]*",
+            "biblatex": r"Package: biblatex [^\r\n]*",
+            "latexmk": r"This is Latexmk[^\r\n]*",
+        }.items():
+            match = re.search(pattern, text)
+            if match:
+                self.report["versions"][tool] = match[0]
+
+    def final_inputs(self):
+        inputs, _ = handoff.recorder(self.named(".fls"), self.cwd)
+        dep = {}
+        for path in inputs:
+            group = next((key for key, extensions in {
+                "classes": {".cls"}, "packages": {".sty"}, "fonts": {".tfm", ".pfb", ".ttf", ".otf", ".map", ".enc", ".vf"},
+                "bibliography": {".bbl", ".bib", ".bst"}, "indices": {".ind", ".gls", ".acr"},
+                "sources": {".tex", ".ltx"}, "other_inputs": set()}.items() if path.suffix.lower() in extensions),
+                         "other_inputs")
+            file = path.relative_to(self.work).as_posix() if path.is_relative_to(self.work) else str(path)
+            dep.setdefault(group, []).append(file)
+        self.report["dependencies"] = dep
+        for path in inputs:
+            if path.is_relative_to(self.root) and not path.is_relative_to(self.work):
+                self.issue("nonportable_source", f"Build read outside the staged source tree: {path}",
+                           "Bundle the resource in the editable project and update its declaration.")
+        self.report["backend_products"] = {
+            p.relative_to(self.work).as_posix(): dict(data, loaded=p in inputs)
+            for p, data in self.generated.items()}
+        for path in self.generated:
+            if path.suffix in {".ind", ".bbl"} and path not in inputs:
+                self.issue("backend_output_unused", f"Final recorder did not load {path.name}",
+                           "Check the final printing command and backend job path.")
+        local = {p.relative_to(self.work).as_posix(): read(p) for p in inputs if p.is_relative_to(self.work)
+                 and p.is_file() and p.suffix in {".tex", ".ltx", ".cls", ".sty"}}
+        aux_root = self.named(".aux").parent
+        labels, cite_map, _ = handoff.read_aux(self.named(".aux"), aux_root, self.work)
+        hosts, calls = handoff.objects(local)
+        self.report["objects"] = handoff.snapshot(hosts, calls, labels)
+        if self.args.baseline:
+            self.report["binding_changes"] = handoff.compare(load(self.args.baseline)["objects"], self.report["objects"])
+        if self.args.bindings:
+            actual_bib = set()
+            # BibTeX/Biber load databases outside TeX; their own logs identify those inputs.
+            backend_logs = [p for p in tree(self.work) if p.suffix == ".blg"]
+            for log in backend_logs:
+                content = handoff.decoded(log)
+                for value in re.findall(r"Database file #\d+:\s*(.+?\.bib)\s*$|"
+                                        r"Found BibTeX data source ['\"](.+?\.bib)['\"]", content, re.M):
+                    name = next(part for part in value if part)
+                    candidates = [(self.cwd / name).resolve(), (log.parent / name).resolve()]
+                    for path in candidates:
+                        if path.is_file() and path.is_relative_to(self.work):
+                            actual_bib.add(path.relative_to(self.work).as_posix())
+                            break
+            bib = citations.collect(self.work, actual_bib)
+            output = citations.printed_entries([p for p in inputs if p.suffix == ".bbl" and p.is_file()] +
+                                               [self.work / p for p in local])
+            for spec in load(self.args.bindings):
+                result = (citations.verify(spec, calls, bib, output, cite_map) if spec.get("type") == "citation"
+                          else handoff.verify(spec, hosts, calls, labels))
+                self.report["bindings"].append(result)
+        self.report["final_artifacts"] = {tag: p.relative_to(self.work).as_posix()
+                                          for tag, p in (("pdf", self.pdf), ("log", self.named(".log")),
+                                                         ("recorder", self.named(".fls")), ("aux", self.named(".aux")))
+                                          if p.is_file()}
+        return inputs
+
+    def execute(self):
+        try:
+            self.report["interface"] = {"bibliography": self.args.bibliography}
+            self.prepare()
+            self.engine, reason = choose_engine(self.args, self.graph)
+            recipe = "direct" if self.args.recipe == "auto" else self.args.recipe
+            self.report.update(engine=self.engine, engine_reason=reason, recipe=recipe,
+                               executables={self.engine: shutil.which(self.engine)})
+            if not shutil.which(self.engine) and recipe != "latexmk-ps":
+                self.issue("missing_engine", f"Selected engine unavailable: {self.engine}",
+                           "Install the requested engine or obtain approval for a template-compatible alternative.")
+                return
+            if recipe == "direct" and any((self.cwd / rc).is_file() for rc in RECIPES):
+                self.report["interface"]["recipe_note"] = "Direct build did not apply the project latexmkrc."
+            if recipe == "direct":
+                success, last = self.direct()
+            else:
+                success, last = self.native(recipe)
+            if self.pdf.is_file():
+                with self.pdf.open("rb") as stream:
+                    is_pdf = stream.read(5) == b"%PDF-" and self.pdf.stat().st_size > 128
+                if is_pdf:
+                    self.report.update(pdf=self.pdf.relative_to(self.record).as_posix(), pdf_sha256=sha(self.pdf))
+            self.final_inputs()
+            self.report["final_warnings"] = [dict(line=i, text=line) for i, line in enumerate(last.splitlines(), 1)
+                                             if FINAL_ISSUE.search(line) or RERUN.search(line)]
+            if success and self.report["pdf"]:
+                if not self.report["converged"]:
+                    self.issue("not_converged", "Final auxiliary state or reference warnings did not settle.",
+                               "Read the last log and resolve its reference/backend diagnostics.")
+                review = (self.report["diagnostics"] or self.report["final_warnings"]
+                          or any(i["status"] != "match" for i in self.report["bindings"]))
+                self.report["status"] = "review" if review else "ok"
+            elif not self.report["diagnostics"]:
+                self.issue("no_pdf", "No fresh PDF was generated.")
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+            self.issue("build_error", str(exc))
+        finally:
+            dump(self.report, self.record / "build.json")
+
+
+def cli():
     parser = argparse.ArgumentParser(description=__doc__)
-    modes = parser.add_subparsers(dest="mode", required=True)
-    modes.add_parser("inspect").add_argument("project")
-    build = modes.add_parser("build")
-    build.add_argument("project")
-    build.add_argument("--main")
-    build.add_argument("--engine", choices=ENGINES)
-    build.add_argument("--recipe", choices=("direct", "latexmk", "latexmk-ps"), default="direct")
-    build.add_argument("--output-dir", default=".", help="latexmk build directory relative to --cwd")
-    build.add_argument("--bindings", help="JSON list of expected labels, semantic cues and optional calling contexts")
-    build.add_argument("--index", choices=("auto", "standard", "off"), default="auto")
-    build.add_argument("--glossaries", choices=("auto", "off"), default="auto")
-    build.add_argument("--bibliography", choices=("auto", "supplied"), default="auto")
-    build.add_argument("--baseline", help="compare against a converged original build.json")
-    build.add_argument("--cwd", help="compile directory, relative to project; default: main's parent")
-    build.add_argument("--record", required=True, help="fresh directory outside project")
-    build.add_argument("--passes", type=int, default=6, choices=range(2, 11))
-    build.add_argument("--seconds", type=int, default=150)
+    sub = parser.add_subparsers(dest="action", required=True)
+    for action in ("inspect", "audit", "build"):
+        mode = sub.add_parser(action)
+        mode.add_argument("project", type=Path)
+        mode.add_argument("--cwd", default=".")
+        mode.add_argument("--report", type=Path)
+        if action != "inspect":
+            mode.add_argument("--main")
+        if action == "build":
+            mode.add_argument("--engine", choices=ENGINES)
+            mode.add_argument("--recipe", choices=("auto", "direct", "latexmk", "latexmk-ps"), default="auto")
+            mode.add_argument("--record", required=True, type=Path)
+            mode.add_argument("--passes", type=int, default=6)
+            mode.add_argument("--seconds", type=float, default=150)
+            mode.add_argument("--preserve", action="append", default=[])
+            mode.add_argument("--bibliography", choices=("auto", "supplied"), default="auto")
+            mode.add_argument("--use-project-rc", action="store_true")
+            mode.add_argument("--index-style")
+            mode.add_argument("--bindings", type=Path)
+            mode.add_argument("--baseline", type=Path)
     args = parser.parse_args()
-    if args.mode == "inspect":
-        print(json.dumps(candidates(Path(args.project)), ensure_ascii=False, indent=2))
-        return 0
-    record = Path(args.record).resolve()
-    if under(record, Path(args.project).resolve()):
-        parser.error("record must be outside project")
-    record.mkdir(parents=True, exist_ok=False)
-    report = {"status": "running", "converged": False}
     try:
-        run_build(args, record, report)
-    except (OSError, ValueError, KeyError, ET.ParseError, RuntimeError, subprocess.SubprocessError) as err:
-        report["status"] = "failed"
-        report["error"] = str(err)
-    dump(record / "build.json", report)
-    print(report["status"], record / "build.json")
-    return {"ok": 0, "review": 2, "failed": 1}[report["status"]]
+        root = args.project.resolve(strict=True)
+        cwd = within(root, args.cwd).resolve()
+        if not cwd.is_dir():
+            raise ValueError("Requested build working directory does not exist")
+        if args.action == "inspect":
+            dump({"cwd": args.cwd, "candidates": inspect(root, cwd),
+                  "recipes": [n for n in RECIPES if (cwd / n).is_file()]}, args.report)
+            return 0
+        graph = scan(root, cwd, select(root, cwd, args.main))
+        if args.action == "audit":
+            report = audit(root, graph)
+            dump(report, args.report)
+            return 0 if report["status"] == "checked" else 2
+        if not (args.passes > 0 and args.seconds > 0):
+            raise ValueError("--passes and --seconds must be positive")
+        job = Build(args, root, cwd, graph)
+        job.execute()
+        summary = {"record": str(job.record / "build.json"), "status": job.report["status"],
+                   "pdf": job.report["pdf"], "diagnostics": job.report["diagnostics"]}
+        dump(summary, args.report)
+        return {"ok": 0, "review": 2, "failed": 1}[job.report["status"]]
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        dump({"status": "failed", "error": str(exc)}, args.report)
+        return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(cli())

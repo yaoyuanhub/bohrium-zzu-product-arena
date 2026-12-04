@@ -1,0 +1,18 @@
+{
+  "case_id": "voltage-interface-demo",
+  "status": "complete",
+  "source": "paper/main.tex",
+  "pdf": "paper/main.pdf",
+  "sources": [
+    "data/signed.md",
+    "data/observations.csv",
+    "data/notes.md"
+  ],
+  "changes": [
+    "Apply signed warm-run scope and show the two original station groups.",
+    "Report the selected signed voltage difference and document the protocol."
+  ],
+  "limits": [
+    "The observation applies to the warm run. Cold-start performance was not measured."
+  ]
+}

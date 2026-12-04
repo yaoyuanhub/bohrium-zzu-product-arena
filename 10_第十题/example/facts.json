@@ -1,0 +1,134 @@
+[
+  {
+    "id": "signed-reference",
+    "source": {
+      "file": "observations.csv",
+      "grid": {
+        "headers": [
+          {
+            "anchor": "Site,Reference station,",
+            "fill_right": true
+          },
+          {
+            "anchor": "Run,Reference,Test"
+          }
+        ],
+        "column_path": [
+          "Trial station",
+          "Reference"
+        ],
+        "row_keys": [
+          {
+            "column": 1,
+            "is": "warm"
+          }
+        ]
+      }
+    },
+    "target": {
+      "file": "sections/results.tex",
+      "grid": {
+        "start": "\\begin{tabular}{lrrrr}",
+        "end": "\\end{tabular}",
+        "headers": [
+          {
+            "anchor": "Run & \\multicolumn{2}{c}{Reference station}"
+          },
+          {
+            "anchor": "Condition & Reference"
+          }
+        ],
+        "column_path": [
+          "Trial station",
+          "Reference"
+        ],
+        "row_keys": [
+          {
+            "column": 1,
+            "is": "warm"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "signed-delta",
+    "definition": "On the Trial station warm run, subtract the reference-channel voltage from the test-channel voltage.",
+    "unit": "mV",
+    "operands": {
+      "T": {
+        "file": "observations.csv",
+        "grid": {
+          "headers": [
+            {
+              "anchor": "Site,Reference station,",
+              "fill_right": true
+            },
+            {
+              "anchor": "Run,Reference,Test"
+            }
+          ],
+          "column_path": [
+            "Trial station",
+            "Test"
+          ],
+          "row_keys": [
+            {
+              "column": 1,
+              "is": "warm"
+            }
+          ]
+        }
+      },
+      "R": {
+        "file": "observations.csv",
+        "grid": {
+          "headers": [
+            {
+              "anchor": "Site,Reference station,",
+              "fill_right": true
+            },
+            {
+              "anchor": "Run,Reference,Test"
+            }
+          ],
+          "column_path": [
+            "Trial station",
+            "Reference"
+          ],
+          "row_keys": [
+            {
+              "column": 1,
+              "is": "warm"
+            }
+          ]
+        }
+      }
+    },
+    "expression": [
+      "difference",
+      "T",
+      "R"
+    ],
+    "places": 2,
+    "fixed_places": true,
+    "target": {
+      "file": "sections/results.tex",
+      "anchor": "Across the selected channels",
+      "literal": "2.50"
+    }
+  },
+  {
+    "id": "separate-observation",
+    "source": {
+      "file": "notes.md",
+      "anchor": "Independent check: 2.50 mV",
+      "literal": "2.50"
+    },
+    "target": {
+      "file": "sections/results.tex",
+      "anchor": "The independent bench reading",
+      "literal": "2.50"
+    }
+  }
+]

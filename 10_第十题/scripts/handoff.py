@@ -1,134 +1,183 @@
-"""Compare the interface exported by two actual TeX builds."""
-import json
+"""Associate source declarations with the final recorder and auxiliary files."""
+from collections import defaultdict
 from pathlib import Path
 import re
 
-from tex_source import compact, group, scan
+import citations
+from tex_source import CITES, REFS, Review, clean, commands, group, normalized, ws
+
+FLOATS = {"table", "table*", "figure", "figure*"}
+MATH = {"equation", "align", "gather", "multline", "flalign", "alignat"}
+HEADINGS = {"section", "subsection", "subsubsection", "chapter", "part"}
 
 
-def aux_files(main, folder):
-    todo, visited = [main.resolve()], set()
-    while todo:
-        path = todo.pop()
-        if path in visited or folder.resolve() not in path.parents or not path.is_file():
+def decoded(path):
+    return path.read_text(encoding="utf-8-sig", errors="replace")
+
+
+def recorder(fls, cwd):
+    if not fls.is_file():
+        return [], []
+    actual_cwd = cwd
+    inputs, outputs = set(), set()
+    for line in decoded(fls).splitlines():
+        tag, _, value = line.partition(" ")
+        if tag == "PWD" and Path(value).is_absolute():
+            actual_cwd = Path(value)
+        elif tag in ("INPUT", "OUTPUT"):
+            path = (actual_cwd / value.strip('"')).resolve()
+            (inputs if tag == "INPUT" else outputs).add(path)
+    return sorted(inputs), sorted(outputs)
+
+
+def read_aux(start, cwd, boundary):
+    labels, cites, visited = defaultdict(list), {}, set()
+    pending = [start]
+    while pending:
+        path = pending.pop().resolve()
+        if path in visited or not path.is_relative_to(boundary) or not path.is_file():
             continue
         visited.add(path)
-        raw = path.read_bytes().decode("utf-8", "replace")
-        yield path, raw
-        todo.extend((folder / p).resolve() for p in re.findall(r"\\@input\{([^}\n]+)\}", raw))
-
-
-def interface(main_aux, dependencies, project=None):
-    exported = {}
-    for _, content in aux_files(main_aux, main_aux.parent):
-        for label in re.finditer(r"(?m)^\\newlabel\s*\{([^}\r\n]+)\}", content):
-            key = label[1]
-            if key.endswith("@cref"):
+        for line in decoded(path).splitlines():
+            include = re.match(r"\\@input\{([^{}]+)\}", line)
+            if include:
+                pending.append(cwd / include[1])
                 continue
-            payload, _ = group(content, label.end())
-            fields, pos = [], 0
-            for _ in range(4):
-                field, pos = group(payload or "", pos)
-                fields.append(compact(field or ""))
-            exported.setdefault(key, []).append(dict(zip(("number", "page", "title", "destination"), fields)))
-    loaded = sorted({r["file"] for r in dependencies if r.get("project")
-                     and r["file"].lower().endswith((".tex", ".ltx"))})
-    result = {"labels": sorted(exported), "loaded_tex": loaded, "exported": exported}
-    if project:
-        objects, calls = {}, {}
-        for filename in loaded:
-            path = project / filename
-            found, refs = scan(path.read_bytes().decode("utf-8", "replace"), filename)
-            for source, dest in ((found, objects), (refs, calls)):
-                for key, locations in source.items():
-                    dest.setdefault(key, []).extend(locations)
-        result.update(objects=objects, calls=calls)
-    return result
+            hit = re.match(r"\\(newlabel|bibcite)\{([^{}]+)\}(\{.*)$", line)
+            if not hit:
+                continue
+            try:
+                body, _ = group(hit[3], 0)
+                if hit[1] == "bibcite":
+                    cites[hit[2]] = body
+                    continue
+                values = []
+                offset = 0
+                while offset < len(body) and body[offset] == "{":
+                    value, offset = group(body, offset)
+                    values.append(value)
+                values += [None] * (4 - len(values))
+                labels[hit[2]].append({"number": values[0], "printed_page": values[1],
+                                       "title": values[2], "destination": values[3],
+                                       "aux": path.relative_to(boundary).as_posix()})
+            except Review:
+                continue
+    return dict(labels), cites, visited
 
 
-def expectations(specs, result):
-    """Agent supplies cues grounded in the material; never infer intent from a label prefix."""
-    if not isinstance(specs, list):
-        raise ValueError("bindings must be an array")
-    findings = []
-    for spec in specs:
-        key = spec["key"]
-        hosts = result["objects"].get(key, [])
-        exports = result["exported"].get(key, [])
-        calls = result["calls"].get(key, [])
-        cue = compact(spec["identity_contains"])
-        if not cue:
-            raise ValueError("empty identity cue for " + key)
-        context = spec.get("call_contains")
-        call_matches = [c for c in calls if (not context or context in c["text"])
-                        and (not spec.get("call_file") or c["file"] == spec["call_file"])]
-        supported = len(hosts) == 1 and len(exports) == 1 and bool(hosts[0]["identity"])
-        good = (supported and cue in hosts[0]["identity"] and
-                (not spec.get("kind") or spec["kind"] == hosts[0]["kind"]) and
-                (not (context or spec.get("call_file")) or bool(call_matches)))
-        findings.append({"key": key, "status": "match" if good else ("mismatch" if supported else "review"),
-                         "expected": spec, "source_hosts": hosts, "compiled": exports,
-                         "matched_calls": call_matches, "observed_calls": calls if not good else []})
-    return findings
+def context_at(text, start, end):
+    # TeX sentences can be wrapped across multiple lines.
+    before = list(re.finditer(r"(?<=[.!?。！？])\s+|\n\s*\n", text[max(0, start - 500):start]))
+    left = max(0, start - 500) + (before[-1].end() if before else 0)
+    after = re.search(r"(?<=[.!?。！？])\s+|\n\s*\n", text[end:end + 500])
+    right = end + after.start() if after else end + 500
+    return ws(text[left:right])
 
 
-def call_targets(side):
-    # Only compare unambiguous preserved call contexts, independent of line numbers.
-    contexts = {}
-    for key, calls in side["calls"].items():
-        for call in calls:
-            text = re.sub(r"\\(?:[a-zA-Z]*ref(?:range)?)\*?\s*\{[^{}]*\}",
-                          "<ref>", call["text"], flags=re.I)
-            contexts.setdefault((call["file"], text), set()).add(key)
-    return contexts
+def objects(files):
+    hosts, calls = defaultdict(list), []
+    for file, text in files.items():
+        text = clean(text)
+        items = list(commands(text))
+        envs = []
+        heading = None
+        for index, item in enumerate(items):
+            name = item["type"]
+            if not item["args"]:
+                continue
+            value = item["args"][0]
+            base = {"file": file, "line": item["line"]}
+            if name == "begin":
+                envs.append((value, index))
+            elif name == "end":
+                nearest = next((i for i in reversed(range(len(envs))) if envs[i][0] == value), None)
+                if nearest is not None:
+                    del envs[nearest:]
+            elif name in HEADINGS:
+                heading = dict(base, kind="section", identity=value, heading_type=name)
+            elif name == "label":
+                owner = next((pair for pair in reversed(envs) if pair[0] in FLOATS | MATH), None)
+                host = dict(heading) if heading else dict(base, kind=None, identity="")
+                if owner:
+                    env, source_index = owner
+                    start = items[source_index]
+                    end = next((c for c in items[index + 1:] if c["type"] == "end" and c["args"] == [env]), None)
+                    surrounding = text[start["end"]:end["offset"]] if end else ""
+                    if env in FLOATS:
+                        captions = [c["args"][0] for c in items[source_index + 1:index]
+                                    if c["type"] == "caption" and c["args"]]
+                        identity = captions[-1] if len(captions) == 1 else ""
+                        kind = env.rstrip("*")
+                    else:
+                        identity = re.sub(r"\\label\s*\{[^{}]+\}", "", surrounding)
+                        kind = "equation"
+                    host = {"kind": kind, "identity": ws(identity), "line": start["line"], "file": file}
+                hosts[value.strip()].append(dict(host, label_line=item["line"]))
+            elif name in REFS | CITES:
+                calls.append(dict(item, **base, context=context_at(text, item["offset"], item["end"])))
+    return dict(hosts), calls
 
 
-def compare(baseline, after):
-    old = json.loads(baseline.read_text(encoding="utf-8-sig"))
-    if old.get("status") not in ("ok", "review") or not old.get("converged"):
-        return {"needs_review": True, "reason": "Baseline lacks a converged build"}
-    before = old.get("interface")
-    if before is None:
-        pdf = (baseline.parent / old["pdf"]).resolve()
-        if baseline.parent.resolve() not in pdf.parents or not pdf.with_suffix(".aux").is_file():
-            return {"needs_review": True, "reason": "Baseline auxiliary files unavailable"}
-        before = interface(pdf.with_suffix(".aux"), old["dependencies"])
-    changes = {}
-    for field in ("labels", "loaded_tex"):
-        changes[field] = {"removed": sorted(set(before[field]) - set(after[field])),
-                          "added": sorted(set(after[field]) - set(before[field]))}
-    changes["needs_review"] = any(d["removed"] for d in changes.values())
-    if "objects" not in before or "objects" not in after:
-        changes["binding_scope"] = "Legacy record; only keys and loaded files compared"
-        return changes
-    changes["bindings"] = []
-    original_calls, edited_calls = call_targets(before), call_targets(after)
-    changes["retargeted_calls"] = []
-    for file, text in sorted(original_calls.keys() & edited_calls.keys()):
-        previous, now = original_calls[file, text], edited_calls[file, text]
-        if previous != now:
-            changes["retargeted_calls"].append({"file": file, "context": text, "before": sorted(previous),
-                                                "after": sorted(now)})
-    if changes["retargeted_calls"]:
-        changes["needs_review"] = True
-    for key in sorted(set(before["labels"]) & set(after["labels"])):
-        prior, current = [side["objects"].get(key, []) for side in (before, after)]
-        old_aux, new_aux = [side["exported"].get(key, []) for side in (before, after)]
-        if len(prior) != 1 or len(current) != 1 or len(old_aux) != 1 or len(new_aux) != 1:
-            status = "ambiguous-or-dynamic"
-        elif not prior[0]["identity"] or not current[0]["identity"]:
-            status = "read-source"
-        elif (prior[0]["kind"], prior[0]["identity"]) != (current[0]["kind"], current[0]["identity"]):
-            status = "changed-host-or-content"
-        elif prior[0]["file"] != current[0]["file"] or prior[0]["section"] != current[0]["section"]:
-            status = "relocated"
-        elif old_aux[0]["number"] != new_aux[0]["number"]:
-            status = "renumbered"
-        else:
+def math_identity(value):
+    return re.sub(r"\s+|(?<!\\)&|\\(?:qquad|quad|,|:|;|!)(?![A-Za-z])|\\\\",
+                  "", value)
+
+
+def verify(spec, hosts, calls, labels):
+    key = spec["key"]
+    link = hosts.get(key, [])
+    final = labels.get(key, [])
+    invoking = [c for c in calls if c["type"] in REFS and key in citations.keys(c)]
+    result = {"key": key, "type": "object", "hosts": link, "aux": final, "calls": invoking}
+    if len(link) != 1 or len(final) != 1:
+        return dict(result, status="mismatch", reason="Expected one loaded label and one final auxiliary entry")
+    host = link[0]
+    kind = spec["kind"]
+    convert = math_identity if kind == "equation" else normalized
+    if host["kind"] != kind:
+        return dict(result, status="mismatch", reason="Label resolved to a different host type")
+    if not host["identity"]:
+        return dict(result, status="unverified", reason="Host identity needs review of caption placement or formula")
+    actual_identity = convert(host["identity"])
+    if "identity_equals" in spec:
+        correct = convert(spec["identity_equals"]) == actual_identity
+    else:
+        correct = convert(spec["identity_contains"]) in actual_identity
+    if not correct:
+        return dict(result, status="mismatch", reason="Label resolved to a different scientific object")
+    if spec.get("call_file") or spec.get("call_contains"):
+        if not any((not spec.get("call_file") or c["file"] == spec["call_file"])
+                   and (not spec.get("call_contains")
+                        or normalized(spec["call_contains"]) in normalized(c["context"])) for c in invoking):
+            return dict(result, status="mismatch", reason="The required reference sentence does not call this label")
+    return dict(result, status="match", number=final[0]["number"],
+                printed_page=final[0]["printed_page"])
+
+
+def compare(previous, current):
+    outcomes = []
+    for key in sorted(set(previous) | set(current)):
+        old, new = previous.get(key), current.get(key)
+        if old == new:
             continue
-        changes["bindings"].append({"key": key, "finding": status, "before": prior, "after": current,
-                                    "old_aux": old_aux, "new_aux": new_aux,
-                                    "calls": after["calls"].get(key, [])})
-        if status != "renumbered":
-            changes["needs_review"] = True
-    return changes
+        if new is None or old is None:
+            change = "added" if old is None else "missing"
+        elif [(h["kind"], h["identity"]) for h in old["hosts"]] != [
+                (h["kind"], h["identity"]) for h in new["hosts"]]:
+            change = "host_identity_changed"
+        elif old["call_contexts"] != new["call_contexts"]:
+            change = "call_changed"
+        elif old["hosts"] != new["hosts"]:
+            change = "host_moved"
+        else:
+            change = "number_or_page_changed"
+        outcomes.append({"key": key, "change": change, "before": old, "after": new})
+    return outcomes
+
+
+def snapshot(hosts, calls, labels):
+    return {key: {"hosts": hosts.get(key, []),
+                  "call_contexts": [{"file": c["file"], "text": c["context"]} for c in calls
+                                    if c["type"] in REFS and key in citations.keys(c)],
+                  "labels": labels.get(key, [])}
+            for key in sorted(hosts.keys() | labels.keys())}

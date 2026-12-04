@@ -1,50 +1,31 @@
 ---
 name: tex-evidence-build
-description: 用于依据科研原件起草、改写、校对、双语写作或迁移、编译可编辑 LaTeX 稿件，核对材料冲突、公式、表图、引文和跨章节修改，按给定模板与结果合同交付。
+description: Draft, revise, bilingual-edit and migrate research LaTeX from actual protocols, tables, manuscripts and source pages. Use for signed scientific corrections, source-preserving snippets, journal-template adaptation, real LaTeX compilation, or delivery that must bind editable sources to the verified PDF.
 ---
 
-# 科研 LaTeX 写作与编译 · 5.0.1
+# 科研 LaTeX 写作与编译
 
-先读 /input/case.json、task.md、environment/resources.yaml 和实际原件。S=/skills/weekly-skill；清单相对路径自清单目录解析。在 /app/work 处理，在 /app/output 留可编辑稿、实际合同所需产物和 result.json。遇限时先保留已完成部分。全案预算 900 秒、64 次请求、每次 16384 tokens（含推理）。
+在比赛环境从 `/skills/weekly-skill` 加载资源，先读 `/input` 下的 `case.json`、`task.md` 和当前任务所需的 `environment/resources.yaml`。清单中的相对路径从清单目录解析。逐项记受众、披露范围、语言、模板、成品名称和验收动作。在比赛环境把临时记录放到 `/app/work`，按合同把可编辑文件、所需校样和真实 `result.json` 写入 `/app/output`。保留原 `case_id`、字段、类型和状态枚举。按 900 秒和 64 次请求的预算调度，尽早保存可用源码或片段。
 
-## 先决定要写什么
+## 先做一项能读或能编的成果
 
-把写好正文和完成合同当作停止条件。已读到正确的表、已核完原件且仅有少量修改时，直接编辑并最终构建一次。多处传播确需定位才运行 verify。没有要求另写的报告保存在工作目录，无需为它们多轮改版。优先使用模板自带的可靠配方，并预留最终构建时间。
+- **新短稿或复现简报**。先写一段可按原件复核的结果或操作。在首次出现处交代对象、输入、条件和指标定义，写出可重复步骤及影响解释的限制。打开成品检查不熟悉背景的读者能否依据正文做事。
+- **片段、双语校对或局部修订**。定位插入点与宿主约定，保留原节层级、术语、组别、符号、引文语义和文本声音。逐段对读双方的否定、限定、单位和强度。只收片段的案例，把临时编译宿主留在工作区。
+- **签发勘误**。打开权威指令和原始记录，先确定组、时点、纳入条件和指标，再沿摘要、表、公式、结果、图注、译文与结论更新。百分比、百分点和相对变化各按其定义。一次事件对应多条记录时，分别确认总量和分母应如何修订。
+- **多受众成稿**。从同一事实口径分别写。实验室稿交代复现参数、排除和局限。现场稿给出观察适用条件、披露范围和外推边界。分别打开每份稿与校样。
+- **已有工程、指定模板或编译失败**。先在隔离树实编实际入口。按模板锁定主文件、cwd、引擎和原配方。读取首个能回到源位置的原因，每次修一组相关问题后重编。高风险数学、表格、引用和索引回到最终页核读。
 
-用一句话确定读者读完要能回答的问题，找出合同要求的文件、语言、字段、格式和模板。确定原稿、素材、勘误、最终模板分别是哪一份。先打开最关键的原件；读表头、脚注、单位、图例及适用条件。只需改一句且依据清楚，直接写和复读。若多份材料相冲突、稿件很长或旧稿可能有错，用下面入口同时从任务和草稿抽线索。字段含原件页码或文本行号；发现 unreadable 或无命中要另开原件。检索排序仅帮助选读。来源和原稿分目录能避免旧稿排挤原件。
+## 需要时选择检查
 
-    python3 "$S/scripts/manuscript.py" discover ORIGINALS --draft PROJECT --task task.md --report /app/work/passages.json
-
-默认把任务说明用于提问，排除材料目录根的 task.md、case.json 和显式 --task 文件的自命中。若任务本身给出了唯一原始观测值，可加 --include-brief 并标明该事实来自任务。
-
-先在原件独立读出正确对象、时点、组别、分母和单位，再审旧稿。来源有分歧时核签发人、修订范围、测量定义；只有同口径才能相减或比较。数据写“显示”，设计支持因果时才写“导致”。拆开并列论断，对每个引文打开对应原文，无法支持的外推要删、缩小或明确尚待验证。扫描页要实看表格/图页，记录页号。公式中把量、指标和约束写清，再检查换基准、零分母和有效位数。
-
-## 写出作者能用的正文
-
-保留目标模板与作者术语。摘要围绕读者的决定写问题、方法、最重要的结果和适用边界；方法让人能重做；结果紧跟比较对象与定量差异；讨论只解释材料允许的范围。不同体裁按任务裁切。新稿先交可读草稿；修改旧稿保留无关文字。把核心更正沿摘要、方法、公式、表、图注、结论和双语版本传播。译稿逐项核术语、方向、单位、否定与限定。再从读者角度通读最终文件：关键问题能否从正文得到明确答案？是否把一个局部结果说成普遍结论？
-
-多文件或多轮实质修订时，把有争议的科学裁决和**每个受影响落点**记为短清单，用原件和实际成稿重读；可声明需消失的具体旧表述。新一轮先保护前一轮合同要求保留的版本。限定结论写清尚缺什么；确实未解决的事项标 open。格式、示例和复验见[决定记录与写作](references/decision-writing.md)。
-
-    python3 "$S/scripts/manuscript.py" verify decisions.json ORIGINALS PROJECT --report /app/work/decisions.checked.json
-
-## 按本案风险调用工具
-
-| 改动 | 操作和验收 |
+| 遇到的问题 | 方法入口 |
 |---|---|
-| 多入口、公共宏、期刊模板、匿名或学位格式 | 用 build.py inspect PROJECT 定根文件；保留目标类、必填字段和字体。在成稿确认页首、匿名、双栏或附录。见[源码与模板](references/project-template.md)。 |
-| 多行公式、定理、上下标、推导或编号 | 用定义推一遍；读最终公式的断行、符号、编号及引用。见[公式与表格](references/math-tables.md)。 |
-| 合并表头、数值、图表和浮动体 | 选定组别与完整表头后重算；数值、百分点与相对增幅分别验。过宽时重构表头、列或浮动范围；打开最终页查看边缘、脚注与邻接正文。见[证据检查](references/evidence.md)。 |
-| 编号迁移、引文或文献后端 | 核句子指向正确对象，查引文挂接的分句与文献真实支持范围；有关键语义绑定才加 --bindings，有迁移比较才加 --baseline。见[对象与书目](references/bindings.md)。 |
-| 构建报错、数据依赖、特殊模板 | 走模板实际配方，核首个可解释根因与具体文件行号，使用真实发行版、后端、宏包、资产。见[修复与构建](references/repair.md)。 |
+| 原件冲突、页码难找、扫描 PDF 或长双语稿 | [原件与改稿](references/evidence.md) 的 extract、discover、verify、audit-edits |
+| 多层表头、存在多个实验组或需要跨稿复算 | [范围、表格与数值](references/facts.md) 的 scope_table 和 check_facts |
+| 模板、宏包、字体、后端、收敛或持续警告 | [真实构建](references/build.md) 的 inspect、audit、build |
+| 标签存在但可能指错表、公式或书目 | [对象与书目](references/bindings.md) 的 bindings 和 baseline |
+| 版面、片段、多稿或结果原子交接 | [最终页与合同](references/delivery.md) 的 pdf_witness 和 check_result |
+| 运行时工具发现与缺件处理 | [运行环境](references/runtime.md) |
 
-    python3 "$S/scripts/build.py" build PROJECT --main main.tex --engine pdflatex --record /app/work/final-build
+先保存可以使用的正文或源码，再按风险选择机械检查。使用环境已有工具时保留其真实记录。定位失败时查看原件、权限和环境原因，接着调整路径或保存仍可交的成果。时间有限时给末轮构建与实物检查留出预算。
 
-用实际指定引擎；可选 --recipe latexmk 或 latexmk-ps。自定义构建保留原命令与同等记录。把本次生成的 PDF 与相应可编辑源码交付。开最终 PDF 检查难表、公式、引用、缺字及邻页。缺父稿可包装试编，但标明目标模板验证边界；缺专有类、字体或原始证据时仍交付可用部分，列恢复步骤与未解决项。
-
-## 按真实合同发布
-
-原样保留 case_id 和合同字段。按要求给作者可定位的来源、修改记录、限制和复建方式。先写同目录候选 JSON，通过下面的检查再发布。字段路径、状态枚举随案；有决定报告时追加 --decision-report REPORT --sources ORIGINALS，有多份必核事实报告时重复 --facts-report。普通文稿没有这些报告时可直接按合同交付。核读 review 行及尚待人工检查的项目。
-
-    python3 "$S/scripts/check_result.py" /input/case.json /app/output/result.next.json --project manuscript --path-field /main --final-pdf manuscript.pdf --build-record /app/work/final-build/build.json --report /app/work/contract.json --publish-as result.json
-
-[最小运行示例](example/USAGE.md) · [环境与维护](references/use.md) · [交接检查](references/delivery-checks.md)
+交付前逐份从最终目录打开编辑稿与真实 PDF，核数值、方向、版式、引用对象及模板要求。用结果合同记录实际路径、来源、改动和限制。关键事实、对象绑定或源稿–PDF 配对有冲突时先修；允许部分完成的案例写明缺项、影响、已验范围与恢复步骤。

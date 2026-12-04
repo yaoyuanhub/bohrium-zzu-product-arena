@@ -1,0 +1,1 @@
+Produce an editable summary of the signed warm-run reading. Deliver paper/main.tex with its sources, paper/main.pdf and result.json. Keep the two table links, signed equation and fictional bibliography entry verifiable.
