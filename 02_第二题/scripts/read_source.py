@@ -1,13 +1,29 @@
 """Extract candidate text blocks with physical page or line anchors."""
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 from common import require, write_json
+
+
+def document_page_count(source):
+    executable = shutil.which("pdfinfo")
+    if executable:
+        try:
+            result = subprocess.run([executable, str(source)], capture_output=True, timeout=15,
+                                    env={**os.environ, "LC_ALL": "C"})
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        match = re.search(rb"(?m)^Pages:[ \t]*(\d+)", result.stdout)
+        if result.returncode == 0 and match:
+            return int(match[1])
+    return None
 
 
 def extract_pdf(source, first, last, layout):
@@ -27,11 +43,17 @@ def extract_pdf(source, first, last, layout):
                 pages = run.stdout.decode("utf-8").replace("\r\n", "\n").split("\f")
                 if pages[-1] == "":
                     pages.pop()
-                expected = last - (first or 1) + 1 if last is not None else None
-                require(pages and (expected is None or len(pages) == expected),
+                total = document_page_count(source)
+                start = first or 1
+                stop = last if last is not None else total
+                require(total is None or (start <= total and (stop is None or stop <= total)),
                         "Requested range exceeds the physical PDF pages")
-                return pages, "pdftotext", problems
-            problems.append("pdftotext: " + run.stderr.decode("utf-8", errors="replace").strip())
+                expected = stop - start + 1 if stop is not None else None
+                if pages and (expected is None or len(pages) == expected):
+                    return pages, "pdftotext", problems, total
+                problems.append("pdftotext: extracted page boundaries do not match the requested range")
+            else:
+                problems.append("pdftotext: " + run.stderr.decode("utf-8", errors="replace").strip())
         except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
             problems.append(f"pdftotext: {exc}")
     try:
@@ -44,7 +66,7 @@ def extract_pdf(source, first, last, layout):
             start, stop = first or 1, last or len(doc)
             require(not doc.needs_pass, "PDF requires a password")
             require(1 <= start <= stop <= len(doc), "Requested range exceeds the physical PDF pages")
-            return [doc[i].get_text(sort=layout) for i in range(start - 1, stop)], "PyMuPDF", problems
+            return [doc[i].get_text(sort=layout) for i in range(start - 1, stop)], "PyMuPDF", problems, len(doc)
     except RuntimeError as exc:
         raise ValueError(f"PyMuPDF: {exc}") from exc
 
@@ -63,15 +85,33 @@ def anchored(lines, first=1):
             start, group = None, []
 
 
+def page_check(number, text):
+    chars = [item for item in text if not item.isspace()]
+    findings = []
+    if not chars:
+        findings.append("no_text")
+    elif len(chars) < 80:
+        findings.append("low_text_volume")
+    if any(char == "\ufffd" or unicodedata.category(char) in {"Co", "Cc"} for char in chars):
+        findings.append("suspect_glyph")
+    if sum(bool(re.search(r"\S[ \t]{4,}\S", line)) for line in text.splitlines()) >= 3:
+        findings.append("check_column_or_table_order")
+    return {"page": number, "nonspace_characters": len(chars), "findings": findings}
+
+
 def inventory(source, first, last, layout):
     require(source.is_file(), f"Source does not exist: {source}")
     require((first is None or first > 0) and (last is None or last >= (first or 1)),
             "Invalid inclusive range")
     blocks = []
     warnings = []
+    page_details = {}
     suffix = source.suffix.lower()
     if suffix == ".pdf":
-        pages, method, notes = extract_pdf(source, first, last, layout)
+        pages, method, notes, total = extract_pdf(source, first, last, layout)
+        page_details = {"pdf_page_count": total, "requested_page_start": first or 1,
+                        "requested_page_end": last, "extracted_page_count": len(pages),
+                        "page_checks": [page_check(number, page) for number, page in enumerate(pages, first or 1)]}
         for number, page in enumerate(pages, first or 1):
             groups = list(anchored(page.splitlines()))
             for start, end, original in groups:
@@ -95,7 +135,7 @@ def inventory(source, first, last, layout):
             warnings.append("The selected text range contains no nonblank content.")
         method, notes = "UTF-8 text", []
     return {"source_file": source.name, "method": method, "extraction_notes": notes,
-            "warnings": warnings, "blocks": blocks}
+            "warnings": warnings, "blocks": blocks, **page_details}
 
 
 def main():

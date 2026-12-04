@@ -4,6 +4,8 @@
 
 read_source.py 支持 UTF-8 TXT/Markdown 与 PDF。--first、--last 是包含两端的物理页或文本行号。--layout 提取 PDF 布局。PDF 优先调用 pdftotext，失败可用 PyMuPDF。脚本输出待核定的 JSON 草稿。对照原页核对首末页、跨页跨栏、表格、脚注和公式，按任务拆出独立单元。OCR 缺失时仍可从清晰原图核定，无法读出的单元保留原位及 source_issue。
 
+PDF 草稿记录 pdf_page_count、extracted_page_count 和 page_checks。pdf_page_count 为空时以 PDF 查看器核对实际总页数。page_checks 标记空页、低文字量、异常字符和可能的栏序或表格问题。按指定范围核对提取页数，再检查标记页和首末页的渲染图。图内公式、题注和表格仍回原页逐项确认。
+
 正式的 source_segments.jsonl 每行含 segment_id、逐字 source、source_location，另可给 protected、source_issue。例：
 
 ```json
@@ -21,6 +23,12 @@ apply 的 JSON 数组项含 id、text、glossary_ids、translation_note。transl
 term_links 支持经原文核对的合并、省略和调序。每项字段为 term（术语 ID、精确原词或别名）、source_sentence、occurrence、target_sentence、kind、quote、reason。序号从 1 起算。kind 为 merge、ellipsis、reorder。quote 为译句中唯一的确切片段，merge 和 reorder 必须覆盖允许译名。merge 时为共享目标的每次出现分别写证据。ellipsis 写可回指的唯一片段和先行词。断句、逐次匹配与原译句证据位于 qa_report.json 的 term_occurrences。
 
 review_notes 可解释 quantity_alignment 或 semantic_signal 的有据语义及排版例外。每条须给 code、分别可唯一定位的 source_quote、target_quote 和 reason。在译注里保存对照组、量值、条件、指代和例外的判断依据。链接缺失、组间量值互换、术语 ID 失配和旧译残留应回原件纠正。属于链接的特殊末尾字符放入 protected。复杂数学、跨句关系及非中英词法结合原件查验。
+
+## 否定归属
+
+semantic_polarity_binding 在原译双方的简单英译中短句都能唯一确定对象与谓词时，核对肯定或否定是否翻转。对象由有据词表的原译名称与别名识别，也支持两侧一致的编号组，例如 Group A 和 A组。规则覆盖响应、观察到效应及检测到信号的常见表达。按对象和谓词配对，叙述顺序可以调整。主语明确、只说明测量或采样流程，或陈述室温、环境温度保持稳定的独立短句可跳过，附近能对齐的实验结论仍检查。错误项保留段号、来源定位、匹配到的对象名、原译短句、谓词与各自极性。回读证据后修改译段并复验。
+
+带跨句代词、重复对象、条件、未对齐谓词、双重否定或间接结论的段落留给人工判读。分别核对“无显著差异”与“没有差异”，以及“未观察到效应”与“证明无效”各自表达的证据强度。原有 semantic_signal 继续提示词法信号变化。
 
 ## 恢复、预算和交付
 
@@ -45,9 +53,34 @@ python scripts/review.py INVENTORY TRANSLATIONS --glossary TERMS --out QA --stri
 }
 ```
 
-paths 是互不重叠的对象键数组，须映射 case_id、status、segments。其他按实际题面填写。--sources 和 --uncertainties 接收 JSON 数组。--failure-reason 可在 finish 指明观察到的失败，并使用实际允许且已映射的状态。--publish-artifacts 可在 refresh 或 finish 选择 source_segments.jsonl、translation.jsonl、glossary.tsv、bilingual.md、qa_report.json。仅在契约允许时导出，并在 base 里的真实字段引用相对文件名；要求的主正文字段继续放入实际译文。
+paths 是互不重叠的对象键数组，须映射 case_id、status、segments。其他按实际题面填写。--sources 和 --uncertainties 接收 JSON 数组。--failure-reason 可在 finish 指明观察到的失败，并使用实际允许且已映射的状态。--publish-artifacts 可在 start、refresh 或 finish 选择 source_segments.jsonl、translation.jsonl、glossary.tsv、bilingual.md、qa_report.json。契约允许时可在 start 选择附件，让 freeze 即导出初始台账和词表。首个 result.json 尚不满足 minItems 时，附件依然可读。后续若已有有效结果但当前候选失败，则在工作目录续写并保留已交付的结果及配套附件。在 base 的实际字段引用相对文件名，要求的主正文字段继续填入实际译文。
 
 标准库校验常见 JSON Schema 约束；未覆盖项记录在 manual_checks，当环境提供完整验证器时按原模式核验。文字式契约手工确认。无有效候选时看 WORK/result.candidate.json 和 WORK/contract-check.json，保留最后有效结果。完成态无效时先尝试符合契约的部分候选。finish 的 0 为完成，1 为有缺口，2 为输入或读写失败。
+
+## 独立 JSONL 审计
+
+用 audit_translation.py 检查 UTF-8 JSONL，--report 与 --render 可写入独立目录，--source 与 --glossary 可选。以下是最小定位示例。
+
+~~~json
+{"page_start":1,"page_end":2,"section":"Results","role":"body","sentence_range":[1,2]}
+~~~
+
+也可给旧式 anchor 与 pages。旧式带 anchor 的文本记录可没有页码或章节名。对齐按整个原始对象比较，报告按输入字节计算 SHA-256。单个连续范围最多覆盖 10,000 页，已知不连续的页用有序 pages 明示。
+
+源记录需要 segment_id、source、source_location。译文记录还需要 target、glossary_ids、translation_note、status，接受 translated、preserved、untranslated、unreadable。预建状态须有原因，照录逐字相同，译注必填。TSV 为 term_id、source_term、target_term、source_segment_id、note 五个必备表头。基本字段中的术语 ID、原词、译法和来源段须非空。source_aliases、aliases、retired_target_terms 和 ids 多值优先使用带左右空格的双竖线，兼容工作流已有单竖线形式。
+
+普通审计在发现可修订问题时也输出两件工件并返回 0。--strict 遇审核错误返回 2。可报告的格式错误始终写报告和可读部分并返回 2。输入无法读、TSV 表头不完整、输出冲突或写入失败返回 1。只传 --translation 时仍检查自含原译文，顺序为 null，每个有效段报 extra_segment。严格模式因此返回 2。
+
+报告 summary 列实际输入记录数、有效段数、全局完成与未完成情况、缺失与额外段、首个乱序位置的诊断、严重度及各代码计数。顺序按共有 ID 的相对位置比较。逐页和逐角色分别计原文、译文及完成状态，跨页段全局只计一次。译段的保留数和位置均可从产物回读。
+
+缺少保护项是错误，目标额外保护项是警告。数值保留正负、有效精度和范围，并兼容逗号千分位。单位连同相应的数值组成核对键。引文统一括号全半角、空格、分隔标点和短横形式，公式与 URL/DOI 字面值保持精确。图表和公式编号采用原有核验规则。工作流继续对数量变化使用原有更严格的政策。
+
+## 手工续译
+
+1. 确认原始 case_id、范围和真实契约。在工作目录保留现有原文、词表和可读台账。脚本失效且没有清单时，按本页格式写 source_segments.jsonl。无法提取 PDF 时尝试已声明的渲染或 OCR。无可靠文字的单元原地留 ID、已可辨原文、定位及缺口。
+2. 在 translation.jsonl 中按冻结顺序为每个原文 ID 保存一条记录，含 segment_id、source、source_location、target、glossary_ids、translation_note、status。仍待译写 untranslated 和空目标，无法读原件写 unreadable 和确切原因，已有部分译文写 partial 并说明缺口。照录使用 preserved。
+3. 核对 ID 和原文逐段对齐，再核对词表、公式、数字及单位、引文、链接。手工读回成组的主语、条件、比较、肯否和结论强度。在 bilingual.md 逐段并列原译。使用 qa_report.json 记录 mode 为 manual、已检查项目、各状态数、待核 ID 与原因。只有确实算出时才填写输入指纹。给出可据以续译的下一个 ID。
+4. 只有可按实际契约逐字段确认 case_id、状态、类型、实译正文、附件及未完成位置时，才在同目录写临时文件并替换 result.json。未知字段按实际契约决定是否用 null。无法核准时保留上一份有效交付和新工作的恢复点。工具恢复后按同一原文 ID 将手工译段录入批次，再复跑原核验。
 
 ## 依赖
 

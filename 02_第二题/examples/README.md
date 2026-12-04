@@ -17,4 +17,6 @@ out/result.json 应为 complete，含三个译段。work/translation.jsonl 与 w
 
 ```sh
 python -S scripts/review.py work/source_segments.jsonl work/translation.jsonl --glossary work/glossary.tsv --out qa --strict
+
+python -S scripts/audit_translation.py --source work/source_segments.jsonl --translation work/translation.jsonl --glossary work/glossary.tsv --report qa/standalone.json --render qa/standalone.md --strict
 ```

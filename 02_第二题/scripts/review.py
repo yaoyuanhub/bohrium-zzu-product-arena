@@ -8,6 +8,7 @@ from pathlib import Path
 
 from common import nonempty, require, text_list, validate_inventory, write_json, write_text
 from links import compare, literals
+from polarity import compare_polarity
 from records import digest, internal_translation, jsonl, load_inventory, load_terms, read_rows, translation_rows
 from term_review import applies, audit_terms, matches, quote_span, relevant_terms, sentences, source_terms
 
@@ -96,20 +97,25 @@ def mask(text, spans):
     return "".join(result)
 
 
-def quantities(text):
+def quantity_parts(text):
     for match in QUANTITY.finditer(text):
         number, unit = match.groups()
         number = re.sub(r"\s+", "", number).replace("−", "-")
         number = re.sub(r"[–—~～至]|to", "-", number)
         unit = (unit or "").replace("µ", "μ")
         unit = re.sub(r"\s*([·⋅/])\s*", r"\1", unit).replace("⋅", "·").replace("−", "-")
-        yield number + (" " + UNIT_FORMS.get(unit, unit) if unit else "")
+        yield number, UNIT_FORMS.get(unit, unit)
 
 
-def tokens(text, protected):
+def quantities(text):
+    for number, unit in quantity_parts(text):
+        yield number + (" " + unit if unit else "")
+
+
+def tokens(text, protected, *, detailed=False, citation=CITATION):
     remaining = mask(text, [(start, end) for _, _, start, end in literals(text, protected)])
     groups = {}
-    for key, pattern in (("formula", FORMULA), ("citation", CITATION), ("label", LABEL)):
+    for key, pattern in (("formula", FORMULA), ("citation", citation), ("label", LABEL)):
         hits = list(pattern.finditer(remaining))
         if key == "label":
             groups[key] = [LABEL_TYPES[(m["en"] or m["cn"]).lower()] + " " + m["n"] for m in hits]
@@ -119,7 +125,7 @@ def tokens(text, protected):
         else:
             groups[key] = [m.group() for m in hits]
         remaining = mask(remaining, [m.span() for m in hits])
-    groups["quantity"] = list(quantities(remaining))
+    groups["quantity"] = list(quantity_parts(remaining) if detailed else quantities(remaining))
     return groups, remaining
 
 
@@ -210,6 +216,7 @@ def assess(block, record, glossary):
             differences.append({"signal": label, "source": src, "target": dst})
     if differences:
         findings.append({"code": "semantic_signal", "signals": differences})
+    findings.extend(compare_polarity(block, target, glossary))
     for evidence in record["review_notes"]:
         matching = [item for item in findings if item["code"] == evidence["code"] and "resolution" not in item]
         if matching and quote_span(source, evidence["source_quote"]) and quote_span(target, evidence["target_quote"]):
@@ -288,6 +295,8 @@ def repair(code):
         return "Check the source occurrences, current glossary and target sentence before revising the record."
     if code in WARNINGS or code == "quantity_binding":
         return "Read the original and translation in context and verify the relation before revising or citing evidence."
+    if code == "semantic_polarity_binding":
+        return "Recheck the cited original clause and restore this object's polarity in the translated clause."
     return "Compare the cited location with the original material and correct the record or document the actual gap."
 
 

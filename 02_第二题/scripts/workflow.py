@@ -166,9 +166,12 @@ def refresh_files(work, output, state, report, alignment, prepared, budget):
     write_json(work / "budget.json", budget)
     write_review(work, report, alignment, ledger=True)
     published = output / "result.json"
-    if result is not None:
+    # Expose the initial ledger even when a strict contract still needs a translation.
+    # Once a result exists, retain its companions if the next candidate is invalid.
+    if result is not None or (state["frozen"] and not published.exists()):
         for name in state["publish_artifacts"]:
             write_text(output / name, (work / name).read_text(encoding="utf-8"))
+    if result is not None:
         write_json(published, result)
     check.update(candidate=str(candidate_path), result=str(published),
                  candidate_written=check["valid"], result_available=published.is_file(),
