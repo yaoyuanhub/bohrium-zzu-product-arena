@@ -1,100 +1,134 @@
-"""Locate glossary occurrences and record evidence-backed sentence alignment exceptions."""
-import re
-from collections import defaultdict
+"""Track the source and target sentence of each glossary occurrence."""
 
-# Keep decimals, initials and common paper abbreviations within their sentence.
-STOPS = re.compile(r"""[。！？!?]+[”’")）】]*|[.]+[”’")]*?(?=\s|$)""")
-ABBREV = re.compile(r"(?:\b(?:figs?|eqs?|refs?|dr|prof|vs|al|e\.g|i\.e|approx)|\b[A-Z])\.$", re.I)
+import re
+from collections import Counter
+
+from common import nonempty
+from links import literals
+
+
+ENDING = re.compile(r'(?:[。！？!?]+|\.(?=\s|$))["”’」』）)\]]*')
+ABBREVIATION = re.compile(r"(?:(?i:\b(?:figs?|eqs?|refs?|al|e\.g|i\.e|vs|dr|no|approx))|(?<!\S)[A-Z])\.$")
 
 
 def sentences(text):
-    result = []
+    masked = list(text)
+    for _, _, start, stop in literals(text):
+        masked[start:stop] = "x" * (stop - start)
+    masked = "".join(masked)
     start = 0
-    for mark in STOPS.finditer(text):
-        part = text[start:mark.end()].strip()
-        if mark.group().startswith(".") and ABBREV.search(part):
+    result = []
+    for end in ENDING.finditer(masked):
+        sentence = text[start:end.end()].strip()
+        if end.group().startswith(".") and ABBREVIATION.search(masked[start:end.start() + 1]):
             continue
-        if part:
-            result.append(part)
-        start = mark.end()
-    tail = text[start:].strip()
-    if tail:
-        result.append(tail)
+        if sentence:
+            result.append(sentence)
+        start = end.end()
+    if text[start:].strip():
+        result.append(text[start:].strip())
     return result
 
 
-def matcher(forms, sensitive):
-    patterns = []
-    for form in sorted(set(forms), key=len, reverse=True):
-        left = r"(?<![A-Za-z0-9_])" if form[0].isascii() and form[0].isalnum() else ""
-        right = r"(?![A-Za-z0-9_])" if form[-1].isascii() and form[-1].isalnum() else ""
-        patterns.append(left + r"\s+".join(re.escape(word) for word in form.split()) + right)
-    return re.compile("|".join(patterns), 0 if sensitive else re.I)
+def expression(label):
+    before = r"(?<![A-Za-z0-9_])" if re.match(r"[A-Za-z0-9_]", label[0]) else ""
+    after = r"(?![A-Za-z0-9_])" if re.match(r"[A-Za-z0-9_]", label[-1]) else ""
+    return before + re.escape(label) + after
 
 
-def positions(lines, expression):
-    return [(s, k, match.start(), match.end()) for s, line in enumerate(lines, 1)
-            for k, match in enumerate(expression.finditer(line), 1)]
+def matches(text, labels, sensitive=False):
+    pattern = "|".join(expression(label) for label in sorted(set(labels), key=lambda x: (-len(x), x)))
+    return list(re.finditer(pattern, text, 0 if sensitive else re.I)) if pattern else []
 
 
-def term_review(source, target, glossary, links):
-    src, dst = sentences(source), sentences(target)
-    issues, accepted = [], []
-    if not isinstance(links, list):
-        return [{"check":"invalid_term_link", "reason":"term_links must be an array"}], []
-    remaining = list(enumerate(links))
-    for term in glossary:
+def quote_span(sentence, quote):
+    if not nonempty(quote):
+        return None
+    start = sentence.find(quote)
+    if start < 0 or sentence.find(quote, start + 1) >= 0:
+        return None
+    return start, start + len(quote)
+
+
+def audit_terms(block, text, terms, links):
+    key = block["id"]
+    originals, translations = sentences(block["source"]), sentences(text)
+    rows, issues = [], []
+    names = {term["source"] for term in terms if not term.get("ids") or key in term["ids"]}
+    link_keys = Counter((item["term"], item["source_sentence"], item["occurrence"]) for item in links)
+    used = set()
+    for term in terms:
         name = term["source"]
+        if name not in names or (term.get("ids") and key not in term["ids"]):
+            continue
+        labels = [term["target"], *term.get("aliases", [])]
         sensitive = term.get("case_sensitive", False)
-        allowed = [term["target"]] + term.get("aliases", [])
-        original = positions(src, matcher([name], sensitive))
-        target_pattern = matcher(allowed, sensitive)
-        observed = positions(dst, target_pattern)
-        locations = {(s,k) for s,k,_,_ in original}
-        linked, reserved = set(), set()
-        for index, link in remaining[:]:
-            if not isinstance(link, dict) or link.get("term") != name:
+        counts = [len(matches(sentence, [name], sensitive)) for sentence in originals]
+        found = {i: matches(sentence, labels, sensitive) for i, sentence in enumerate(translations, 1)}
+        if not any(counts):
+            continue
+        accepted = {}
+        claimed = {}
+        for link in links:
+            if link["term"] != name:
                 continue
-            remaining.remove((index, link))
-            s, k, d = (link.get(key) for key in ("source_sentence", "occurrence", "target_sentence"))
-            quote, reason, kind = (link.get(key) for key in ("quote", "reason", "kind"))
-            valid = (all(type(v) is int for v in (s,k,d)) and (s,k) in locations and
-                     (s,k) not in linked and 1 <= d <= len(dst) and
-                     kind in ("merge", "ellipsis", "reorder") and isinstance(reason, str) and reason.strip() and
-                     isinstance(quote, str) and quote.strip() and dst[d-1].count(quote) == 1)
-            if valid and kind != "ellipsis":
-                offset = dst[d-1].index(quote)
-                slots = [(ts,tk) for ts,tk,a,b in observed if ts==d and offset<=a and b<=offset+len(quote)]
-                valid = len(slots) == 1 and (kind=="merge" or slots[0] not in reserved)
-                if valid and kind=="reorder":
-                    reserved.add(slots[0])
+            s, n, t = (link[field] for field in ("source_sentence", "occurrence", "target_sentence"))
+            location = name, s, n
+            used.add(location)
+            span = quote_span(translations[t - 1], link["quote"]) if 1 <= t <= len(translations) else None
+            covered = [(t, hit.start()) for hit in found.get(t, []) if span and
+                       span[0] <= hit.start() and hit.end() <= span[1]]
+            valid = (1 <= s <= len(counts) and 1 <= n <= counts[s - 1] and span and
+                     link_keys[location] == 1)
+            if link["kind"] == "ellipsis":
+                valid = valid and not covered and any(i <= t and hits for i, hits in found.items())
+            else:
+                valid = valid and len(covered) == 1
+                if valid:
+                    claimed.setdefault(covered[0], []).append((s, n, link["kind"]))
             if valid:
-                linked.add((s,k))
-                accepted.append({**link, "source_text":src[s-1]})
+                accepted[s, n] = link
             else:
-                issues.append({"check":"invalid_term_link", "index":index, "source_term":name})
-        pending = [(s,k) for s,k,_,_ in original if (s,k) not in linked]
-        free = [(s,k) for s,k,_,_ in observed if (s,k) not in reserved]
-        if not pending:
-            continue
-        if len(src) != len(dst):
-            # Unequal sentence counts make a positional accusation unreliable.
-            # Repeated terms need explicit mapping even when block totals happen to match.
-            if len(original) > 1 or len(free) < len(pending):
-                issues.append({"check":"term_alignment", "source_term":name, "expected":allowed,
-                               "source_occurrences":[{"sentence":s,"occurrence":k,"text":src[s-1]} for s,k in pending],
-                               "target_sentences":dst, "observed_occurrences":len(free)})
-            continue
-        by_sentence = defaultdict(list)
-        for s,k in free:
-            by_sentence[s].append(k)
-        for s,k in pending:
-            if by_sentence[s]:
-                by_sentence[s].pop()
-            else:
-                issues.append({"check":"term", "source_term":name, "expected":allowed, "source_sentence":s,
-                               "occurrence":k, "source_text":src[s-1], "target_sentence":s,
-                               "target_text":dst[s-1], "location_basis":"sentence_order_and_count"})
-    issues += [{"check":"invalid_term_link", "index":index, "reason":"unknown or out-of-scope term"}
-               for index,_ in remaining]
-    return issues, accepted
+                issues.append({"code": "term_link_invalid", "term": name, "link": link})
+
+        used_targets = set()
+        for target, linked in claimed.items():
+            merge = all(kind == "merge" for _, _, kind in linked)
+            if (len(linked) > 1) == merge:
+                used_targets.add(target)
+                continue
+            for s, n, _ in linked:
+                issues.append({"code": "term_link_merge", "term": name, "source_sentence": s, "occurrence": n})
+                accepted.pop((s, n), None)
+        same_length = len(originals) == len(translations)
+        for s, count in enumerate(counts, 1):
+            for n in range(1, count + 1):
+                evidence = accepted.get((s, n))
+                t = evidence["target_sentence"] if evidence else None
+                status = evidence["kind"] if evidence else "pending"
+                if not evidence and same_length:
+                    options = [(s, match.start()) for match in found[s]]
+                    candidate = next((item for item in options if item not in used_targets), None)
+                    if candidate:
+                        used_targets.add(candidate)
+                        t, status = s, "matched"
+                rows.append({"id": key, "term": name, "source_sentence": s,
+                             "occurrence": n, "source_count": count, "source_text": originals[s - 1],
+                             "target_sentence": t, "target_count": len(found[t]) if t else None,
+                             "target_text": translations[t - 1] if t else None,
+                             "status": status, "evidence": evidence})
+                if status == "pending":
+                    issues.append({"code": "term_missing" if same_length else "term_alignment",
+                                   "term": name, "source_sentence": s, "occurrence": n,
+                                   "source_text": originals[s - 1],
+                                   "candidate_target": translations[s - 1] if same_length else None,
+                                   "candidate_count": len(found[s]) if same_length else None})
+        for t, hits in found.items():
+            extra = sum((t, hit.start()) not in used_targets for hit in hits)
+            if extra:
+                issues.append({"code": "term_extra", "term": name, "target_sentence": t,
+                               "target_text": translations[t - 1], "extra": extra})
+    for link in links:
+        if (link["term"], link["source_sentence"], link["occurrence"]) not in used:
+            issues.append({"code": "term_link_unused", "link": link})
+    return rows, issues

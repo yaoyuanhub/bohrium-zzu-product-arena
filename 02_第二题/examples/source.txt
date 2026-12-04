@@ -1,5 +1,5 @@
-The reference sensor detected no increase in dark current at 25 °C [4]. This observation does not rule out a smaller change.
+Timing in a synthetic telemetry test
 
-Figure 2 reports a sampling interval of 5 ms for the test sensor and 10 ms for the reference sensor.
+The reference channel settled at 10 ms, whereas the trial channel settled at 12 ms [3]. Drift may occur only above 2 kHz.
 
-Table 1. The normalized signal follows $S=(I-I_0)/I_0$ only for $I_0>0$.
+The estimator uses $t=t_2-t_1$ (Eq. 1). See https://example.org/log(a)?mode=A#p2 and DOI 10.1234/Trial(2).

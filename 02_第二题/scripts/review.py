@@ -1,4 +1,5 @@
-"""Check independently recorded source and translation rows; write audit.json and bilingual.md."""
+"""Audit structural alignment and evidence-sensitive features of a translation."""
+
 import argparse
 import json
 import re
@@ -6,221 +7,257 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from term_review import term_review
-
-NUMBER = r"[+−-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+−-]?\d+)?"
-NUMBERS = re.compile(NUMBER)
-UNIT = r"(?:[kMGTmunpµμ]?Hz|[kMmunpµμ]?(?:V|A|W|J|Pa|m|s|g|L|F)|mol|dB|K|°C|%)"
-QUANTITIES = re.compile(r"(" + NUMBER + r")\s*(" + UNIT + r")(?![A-Za-zµμ])")
-CITATIONS = re.compile(r"\[\s*\d+(?:\s*[,，;；–−-]\s*\d+)*\s*\]")
-FORMULAS = re.compile(r"\$\$(.+?)\$\$|\\\[(.+?)\\\]|\\\((.+?)\\\)|(?<!\\)\$([^\n$]+?)(?<!\\)\$", re.S)
-REFERENCES = re.compile(r"(?:(?<![A-Za-z])(Fig(?:ure)?\.?|Tab(?:le)?\.?|Eq(?:uation)?\.?)|(图|表|式))\s*[(（]?\s*(\d+[a-z]?)", re.I)
-ALIASES = str.maketrans({"−": "-", "–": "-", "μ": "µ", "％": "%", "，": ",", "；": ";", "［": "[", "］": "]", "．": "."})
-
-# These are prompts to reread the whole clause, including its subject and scope.
-SEMANTIC_CUES = (
-    ("possibility_remains", r"\b(?:cannot|can not|could not|cannot be|does not|do not|did not) (?:be )?(?:rule[ds]? out|excluded?)\b",
-     r"(?:不能|无法|不可|难以|不能够|未能|未|不|很难)(?:完全)?排除|仍(?:然)?(?:有|存在|可能)|可能性.{0,8}(?:存在|保留)"),
-    ("negative_evidence", r"\b(?:no (?:significant |detectable )?(?:increase|difference|change|evidence)|(?:did|was|were) not (?:detect|observe|show|find|increase|differ)\w*)\b",
-     r"未|无|不|没有|缺乏|难以"),
-    ("necessary_condition", r"\bonly (?:if|when|for|under)\b", r"只(?:有|在|适用)|仅|才|限于|必须|前提|必要条件"),
-    ("association", r"\b(?:associated with|correlat(?:es?|ed) with)\b", r"相关|关联|联系|相伴|伴随"),
-)
+from common import nonempty, read_json, require, validate_glossary, validate_inventory, write_json, write_text
+from links import compare, literals
+from term_review import audit_terms, matches, quote_span, sentences
 
 
-def semantic_checks(source, target):
-    if not re.search(r"[\u3400-\u9fff]", target):
-        return []
-    findings = []
-    alignment_notes = []
-    for name, original, translated in SEMANTIC_CUES:
-        trigger = re.search(original, source, re.I)
-        if trigger and not re.search(translated, target):
-            findings.append({"check": "semantic_cue", "cue": name, "source_phrase": trigger.group()})
-    return findings
+STATUSES = {"translated", "partial", "unreadable", "retained"}
+MANUAL = {"semantic_signal", "quantity_alignment"}
+FORMULA = re.compile(r"(?<!\\)(?:\$\$.+?\$\$|\$(?!\$)[^\n$]+?\$|\\\(.+?\\\)|\\\[.+?\\\]|\\begin\{(?:equation|align)\*?\}.+?\\end\{(?:equation|align)\*?\})", re.S)
+CITATION = re.compile(r"(?<!\!)\[\s*\d+[a-z]?(?:\s*[,;，、–—-]\s*\d+[a-z]?)*\s*\](?!\()")
+LABEL = re.compile(r"(?:(?P<en>fig(?:ure)?|table|eq(?:uation)?)\.?\s*|(?P<cn>公式|方程|图|表)\s*)[(（]?(?P<n>[A-Z]?\d+(?:[.-]\d+)*[a-z]?)[)）]?", re.I)
+LABEL_TYPES = {"fig": "figure", "figure": "figure", "图": "figure",
+               "table": "table", "表": "table", "eq": "equation",
+               "equation": "equation", "公式": "equation", "方程": "equation"}
+SCALAR = r"[+\-−±]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+|\.[0-9]+)(?:\.[0-9]+)?(?:[eE][+\-−]?[0-9]+)?(?:\s*[×x]\s*10\s*\^\s*[+\-−]?[0-9]+)?"
+UNIT = r"(?:%|％|°[CF]|℃|℉|(?:µ|μ|u|n|m|c|k|M|G)?(?:Hz|Pa|mol|eV|W|V|A|s|m|g|L|J|F|Ω)|K|rpm|h|min|dB|days?|hours?|minutes?|seconds?|ms|kg|毫秒|秒|摄氏度|千赫|兆赫|毫米|微米|纳米)"
+UNIT_EXP = r"(?:\^?[+\-−]?[0-9]+|[²³])?"
+QUANTITY = re.compile(r"(?<![A-Za-z0-9_])(" + SCALAR + r"(?:\s*(?:–|—|~|～|±|-(?=[0-9])|to\b|至)\s*" +
+                      SCALAR + r")?)(?:[ \t\u00a0\u202f]*(" + UNIT + UNIT_EXP +
+                      r"(?:[·/]" + UNIT + UNIT_EXP + r")?)(?![A-Za-z0-9_]))?(?![A-Za-z0-9_]|[.,][0-9])")
+SIGNALS = {
+    "negation": (r"\b(?:no|not|never|neither|without|cannot)\b|n[’']t\b", r"未|无|不|并非|没有|不能|从未"),
+    "uncertainty": (r"\b(?:may|might|could|possibly|suggests?|likely|probably|appears?)\b", r"可能|或许|提示|似乎|有望|推测"),
+    "restriction": (r"\b(?:only|unless|at most|at least|provided that|limited to)\b", r"仅|只|除非|至多|至少|不超过|不少于|限于"),
+}
+UNIT_FORMS = {"％": "%", "℃": "°C", "℉": "°F", "毫秒": "ms", "秒": "s",
+              "摄氏度": "°C", "千赫": "kHz", "兆赫": "MHz",
+              "毫米": "mm", "微米": "μm", "纳米": "nm",
+              "second": "s", "seconds": "s", "min": "min", "minute": "min", "minutes": "min",
+              "hour": "h", "hours": "h", "day": "day", "days": "day"}
 
 
-def marks(text):
-    text = text.translate(ALIASES)
-    refs = []
-    for english, cjk, number in REFERENCES.findall(text):
-        group = (english or cjk).lower()
-        kind = "fig" if group.startswith(("f", "图")) else "eq" if group.startswith(("e", "式")) else "tab"
-        refs.append(kind + ":" + number)
-    math = [re.sub(r"\s+", "", next(group for group in m.groups() if group)) for m in FORMULAS.finditer(text)]
-    return {
-        "number": Counter(NUMBERS.findall(text)),
-        "quantity_unit": Counter(a + b for a, b in QUANTITIES.findall(text)),
-        "citation": Counter(re.sub(r"\s+", "", s) for s in CITATIONS.findall(text)),
-        "formula": Counter(math),
-        "figure_table_equation": Counter(refs),
-    }
+def validate_record(record, block=None):
+    require(isinstance(record, dict) and nonempty(record.get("id")), "Translation needs an id")
+    key = record["id"]
+    status = record.get("status", "translated")
+    text = record.get("text")
+    note = record.get("note", "")
+    require(isinstance(status, str) and status in STATUSES and isinstance(text, str) and isinstance(note, str),
+            f"{key}: invalid status, text or note")
+    require((not text.strip() if status == "unreadable" else bool(text.strip())) and
+            (status == "translated" or nonempty(note)), f"{key}: text or reason does not fit {status}")
+    require(status != "retained" or block is None or text == block["source"],
+            f"{key}: retained text must exactly match the original")
+    if block is not None:
+        for field, original in (("source", block["source"]), ("original", block["source"]),
+                                ("anchor", block["anchor"]), ("locator", block["anchor"]),
+                                ("pages", block.get("pages"))):
+            require(field not in record or record[field] == original, f"{key}: {field} drift")
+        require(block["source"].strip() or status == "unreadable",
+                f"{key}: confirm text in the inventory before translating a blank original")
+    term_links, checks = record.get("term_links", []), record.get("review_notes", [])
+    require(isinstance(term_links, list) and isinstance(checks, list), f"{key}: invalid evidence arrays")
+    for item in term_links:
+        require(isinstance(item, dict) and item.get("kind") in ("merge", "ellipsis", "reorder") and
+                all(nonempty(item.get(field)) for field in ("term", "quote", "reason")) and
+                all(type(item.get(field)) is int and item[field] > 0
+                    for field in ("source_sentence", "occurrence", "target_sentence")), f"{key}: invalid term link")
+    for item in checks:
+        require(isinstance(item, dict) and item.get("code") in tuple(MANUAL) and
+                all(nonempty(item.get(field)) for field in ("source_quote", "target_quote", "reason")),
+                f"{key}: invalid review note")
+    return {"id": key, "text": text, "status": status, "note": note,
+            "term_links": term_links, "review_notes": checks}
 
 
-def contains(text, term, case_sensitive):
-    # Latin boundaries avoid matching "rate" inside "substrate"; CJK text uses no word spaces.
-    left = r"(?<![A-Za-z0-9_])" if term[0].isascii() and term[0].isalnum() else ""
-    right = r"(?![A-Za-z0-9_])" if term[-1].isascii() and term[-1].isalnum() else ""
-    return bool(re.search(left + re.escape(term) + right, text, 0 if case_sensitive else re.I))
+def mask(text, spans):
+    result = list(text)
+    for start, stop in spans:
+        result[start:stop] = " " * (stop - start)
+    return "".join(result)
 
 
-def group_quantities(text, groups, target_side):
-    # Only attribute a quantity when its clause contains exactly one named group and one quantity.
-    pairs = {}
-    parts = re.split(r"(?<!\d),|,(?!\d)|[，;；。]|\band\b|\bwhereas\b|\bwhile\b|而", text, flags=re.I)
-    for part in parts:
-        values = QUANTITIES.findall(part.translate(ALIASES))
-        if len(values) != 1:
-            continue
-        names = []
-        for term in groups:
-            variants = [term["target"]] + term.get("aliases", []) if target_side else [term["source"]]
-            if any(contains(part, form, term.get("case_sensitive", False)) for form in variants):
-                names.append(term["source"])
-        if len(names) == 1:
-            pairs.setdefault(names[0], []).append("".join(values[0]))
-    return {name: values[0] for name, values in pairs.items() if len(values) == 1}
+def quantities(text):
+    for match in QUANTITY.finditer(text):
+        number, unit = match.groups()
+        number = re.sub(r"\s+", "", number).replace("−", "-")
+        number = re.sub(r"[–—~～至]|to", "-", number)
+        unit = (unit or "").replace("µ", "μ")
+        yield number + (" " + UNIT_FORMS.get(unit, unit) if unit else "")
 
 
-def text_value(value):
-    return isinstance(value, str) and bool(value.strip())
-
-
-def read(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
-
-
-def read_terms(path):
-    terms = [] if path is None else read(path)
-    if not isinstance(terms, list):
-        raise ValueError("Glossary must be an array")
-    for term in terms:
-        if not isinstance(term, dict) or not all(text_value(term.get(k)) for k in ("source", "target")):
-            raise ValueError("Each glossary entry needs a non-empty source and target")
-        for key in ("aliases", "ids"):
-            items = term.get(key, [])
-            if not isinstance(items, list) or not all(text_value(s) for s in items):
-                raise ValueError(f"Glossary {key} must be an array of non-empty strings")
-        for flag in ("case_sensitive", "bind_quantity"):
-            if not isinstance(term.get(flag, False), bool):
-                raise ValueError(f"{flag} must be boolean")
-    return terms
-
-
-def compare(source, target, block_id, terms, links):
-    issues = semantic_checks(source, target)
-    original, translation = marks(source), marks(target)
-    for kind, expected in original.items():
-        observed = translation[kind]
-        if expected != observed:
-            issues.append({"check": kind, "missing": dict(expected - observed), "added": dict(observed - expected)})
-    scoped = [t for t in terms if not t.get("ids") or block_id in t["ids"]]
-    term_issues, accepted = term_review(source, target, scoped, links)
-    issues.extend(term_issues)
-    groups = [t for t in scoped if t.get("bind_quantity")]
-    if len(groups) >= 2:
-        expected = group_quantities(source, groups, False)
-        observed = group_quantities(target, groups, True)
-        shared = sorted(expected.keys() & observed.keys())
-        if len(shared) >= 2:
-            for name in shared:
-                if expected[name] != observed[name]:
-                    issues.append({"check": "group_quantity", "source_term": name, "expected": expected[name], "observed": observed[name]})
-    return issues, accepted
-
-
-def inspect(inventory, rows, terms):
-    if not isinstance(inventory, dict) or not isinstance(inventory.get("blocks"), list) or not isinstance(rows, list):
-        raise ValueError("Expected inventory.blocks and a translation-row array")
-    warnings = inventory.get("warnings", [])
-    if not isinstance(warnings, list) or not all(isinstance(w, str) for w in warnings):
-        raise ValueError("Inventory warnings must be an array of strings")
-    source_rows = {}
-    for b in inventory["blocks"]:
-        if not isinstance(b, dict) or not all(text_value(b.get(k)) for k in ("id", "source", "anchor")):
-            raise ValueError("Each source block requires id, source and anchor")
-        if b["id"] in source_rows:
-            raise ValueError("Repeated source ID: " + b["id"])
-        source_rows[b["id"]] = b
-    counts = Counter()
-    translated = {}
-    findings = []
-    alignment_notes = []
-    for row in rows:
-        if not isinstance(row, dict) or not text_value(row.get("id")):
-            raise ValueError("Each translation row requires an ID")
-        key = row["id"]
-        counts[key] += 1
-        translated.setdefault(key, row)
-    def flag(key, kind, **details):
-        findings.append({"id": key, "check": kind, **details})
-    for key, count in counts.items():
-        if key not in source_rows:
-            flag(key, "unknown_id")
-        if count > 1:
-            flag(key, "duplicate_translation", count=count)
-    for term in terms:
-        for key in term.get("ids", []):
-            if key not in source_rows:
-                flag(key, "unknown_glossary_scope", source_term=term["source"])
-    totals = Counter({"source_blocks": len(source_rows), "translated": 0, "partial": 0, "unreadable": 0, "missing": 0, "invalid": 0})
-    lines = ["# 双语对照", ""]
-    if warnings:
-        lines += ["## 原文读取提示", ""] + ["- " + w for w in warnings] + [""]
-    if not source_rows:
-        flag("", "empty_inventory")
-    for key, source in source_rows.items():
-        row = translated.get(key)
-        status, target, note = "missing", "", ""
-        if row is None:
-            flag(key, "missing_translation")
+def tokens(text, protected):
+    remaining = mask(text, [(start, end) for _, _, start, end in literals(text, protected)])
+    groups = {}
+    for key, pattern in (("formula", FORMULA), ("citation", CITATION), ("label", LABEL)):
+        hits = list(pattern.finditer(remaining))
+        if key == "label":
+            groups[key] = [LABEL_TYPES[(m["en"] or m["cn"]).lower()] + " " + m["n"] for m in hits]
+        elif key == "citation":
+            punctuation = str.maketrans("，、–—", ",,--")
+            groups[key] = [re.sub(r"\s+", "", m.group()).translate(punctuation) for m in hits]
         else:
-            target = row.get("text", "")
-            note = row.get("note", "")
-            status = row.get("status", "translated")
-            if (status not in ("translated", "partial", "unreadable") or
-                    not isinstance(target, str) or not isinstance(note, str) or
-                    (status in ("translated", "partial") and not target.strip()) or
-                    (status == "unreadable" and target.strip()) or
-                    (status in ("partial", "unreadable") and not note.strip()) or counts[key] > 1):
-                flag(key, "invalid_row")
-                status, target, note = "invalid", "", "译段字段或标识存在冲突，见核验记录。"
-            elif target:
-                issues, accepted = compare(source["source"], target, key, terms, row.get("term_links", []))
-                alignment_notes.extend({"id":key, **item} for item in accepted)
-                for finding in issues:
-                    findings.append({"id": key, **finding})
-        totals[status] += 1
-        lines += [f"## {key}", "", f"定位：{source['anchor']}", "", "**原文**", "", source["source"],
-                  "", "**译文**", "", target or "〔待核对〕", "", f"状态：{status}", ""]
-        if note:
-            lines += ["译注：" + note, ""]
-    requires_review = bool(findings or warnings or totals["partial"] or totals["unreadable"])
-    return {"totals": dict(totals), "source_warnings": warnings, "term_alignment_notes": alignment_notes, "findings": findings, "requires_review": requires_review}, "\n".join(lines)
+            groups[key] = [m.group() for m in hits]
+        remaining = mask(remaining, [m.span() for m in hits])
+    groups["quantity"] = list(quantities(remaining))
+    return groups, remaining
+
+
+def clause_bindings(text, labels, protected):
+    _, remaining = tokens(text, protected)
+    bindings = Counter()
+    ambiguous = []
+    for sentence in sentences(remaining):
+        for clause in re.split(r"[,，;；:：](?![0-9])|\b(?:whereas|while|versus)\b|而(?=[\u3400-\u9fff])", sentence):
+            groups = {key for key, words, sensitive in labels if matches(clause, words, sensitive)}
+            values = list(quantities(clause))
+            if len(groups) == len(values) == 1:
+                bindings[next(iter(groups)), values[0]] += 1
+            elif groups and values:
+                ambiguous.append({"clause": clause.strip(), "groups": sorted(groups), "quantities": values})
+    return bindings, ambiguous
+
+
+def deltas(code, source, target):
+    left, right = Counter(source), Counter(target)
+    return [{"code": code, "value": token, "source_count": left[token], "target_count": right[token]}
+            for token in sorted(left.keys() | right.keys()) if left[token] != right[token]]
+
+
+def assess(block, record, glossary):
+    source, target = block["source"], record["text"]
+    protected = set(block.get("protected", []))
+    findings, term_rows = [], []
+    for token in sorted(protected):
+        left, right = source.count(token), target.count(token)
+        if not left or (record["status"] != "unreadable" and left != right):
+            findings.append({"code": "protected_absent" if not left else "protected_mismatch",
+                             "value": token, "source_count": left, "target_count": right})
+    if record["status"] in {"unreadable", "retained"}:
+        return findings, term_rows
+    findings.extend({"code": "link_mismatch", **item} for item in compare(source, target, protected))
+    extracted_source, source_content = tokens(source, protected)
+    extracted_target, target_content = tokens(target, protected)
+    for kind in extracted_source:
+        findings.extend(deltas(kind + "_mismatch", extracted_source[kind], extracted_target[kind]))
+    term_rows, term_issues = audit_terms(block, target, glossary, record["term_links"])
+    findings.extend(term_issues)
+    comparisons = [item for item in glossary if item.get("bind_quantity") and
+                   (not item.get("ids") or block["id"] in item["ids"])]
+    if comparisons:
+        left, left_ambiguous = clause_bindings(source, [
+            (item["source"], [item["source"]], item.get("case_sensitive", False)) for item in comparisons], protected)
+        right, right_ambiguous = clause_bindings(target, [
+            (item["source"], [item["target"], *item.get("aliases", [])], item.get("case_sensitive", False))
+            for item in comparisons], protected)
+        if left_ambiguous or right_ambiguous or (left.keys() != right.keys() and
+                {group for group, _ in left} != {group for group, _ in right}):
+            findings.append({"code": "quantity_alignment", "source_clauses": left_ambiguous,
+                             "target_clauses": right_ambiguous,
+                             "source_pairs": list(left.elements()), "target_pairs": list(right.elements())})
+        if not left_ambiguous and not right_ambiguous and {group for group, _ in left} == {group for group, _ in right}:
+            findings.extend({"code": "quantity_binding", "group": group, "value": value,
+                             "source_count": left[group, value], "target_count": right[group, value]}
+                            for group, value in sorted(left.keys() | right.keys())
+                            if left[group, value] != right[group, value])
+    differences = []
+    for label, (latin, chinese) in SIGNALS.items():
+        expression = latin + "|" + chinese
+        src = [m.group() for m in re.finditer(expression, source_content, re.I)]
+        dst = [m.group() for m in re.finditer(expression, target_content, re.I)]
+        if len(src) != len(dst):
+            differences.append({"signal": label, "source": src, "target": dst})
+    if differences:
+        findings.append({"code": "semantic_signal", "signals": differences})
+    for evidence in record["review_notes"]:
+        matching = [item for item in findings if item["code"] == evidence["code"] and "resolution" not in item]
+        if matching and quote_span(source, evidence["source_quote"]) and quote_span(target, evidence["target_quote"]):
+            matching[0]["resolution"] = evidence
+        else:
+            findings.append({"code": "review_note_invalid", "note": evidence})
+    return findings, term_rows
+
+
+def audit(inventory, translations, glossary):
+    validate_inventory(inventory)
+    blocks = {item["id"]: item for item in inventory["blocks"]}
+    validate_glossary(glossary, set(blocks))
+    require(isinstance(translations, list), "Translations must be an array")
+    order = {key: position for position, key in enumerate(blocks)}
+    records, issues, rows, alignment = {}, [], [], []
+    last = -1
+    for item in translations:
+        try:
+            record = validate_record(item)
+            key = record["id"]
+            if key in records:
+                issues.append({"id": key, "code": "duplicate_id"})
+            elif key not in blocks:
+                issues.append({"id": key, "code": "unknown_id"})
+            else:
+                record = validate_record(item, blocks[key])
+                if order[key] < last:
+                    issues.append({"id": key, "code": "out_of_order"})
+                last = max(last, order[key])
+                records[key] = record
+        except ValueError as exc:
+            key = item.get("id") if isinstance(item, dict) else None
+            issues.append({"id": key if isinstance(key, str) else None, "code": "invalid_record", "detail": str(exc)})
+    for key, block in blocks.items():
+        record = records.get(key, {})
+        status = record.get("status", "pending")
+        alignment.append({**block, "translation": record.get("text", ""), "status": status,
+                          "note": record.get("note", ""), "term_links": record.get("term_links", []),
+                          "review_notes": record.get("review_notes", [])})
+        if status in ("pending", "partial", "unreadable"):
+            issues.append({"id": key, "code": "missing_translation" if status == "pending" else status})
+        if block.get("source_issue"):
+            issues.append({"id": key, "code": "source_issue", "detail": block["source_issue"]})
+        if record:
+            findings, term_rows = assess(block, record, glossary)
+            issues.extend({"id": key, **item} for item in findings)
+            rows.extend(term_rows)
+    unresolved = [item for item in issues if "resolution" not in item]
+    complete = sum(row["status"] in {"translated", "retained"} for row in alignment)
+    result = {"blocks": len(blocks), "complete_blocks": complete, "structural_coverage": complete / len(blocks) if blocks else 0,
+              "status_counts": dict(Counter(row["status"] for row in alignment)),
+              "inventory_warnings": inventory.get("warnings", []),
+              "issues": issues, "unresolved_count": len(unresolved), "term_occurrences": rows}
+    return result, alignment
+
+
+def write_review(out, report, alignment):
+    write_json(out / "audit.json", report)
+    write_text(out / "alignment.jsonl", "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in alignment))
+    sections = ["# Bilingual review\n"]
+    for row in alignment:
+        sections.extend([f"## {row['id']} · {row['anchor']}\n", "### Original\n", row["source"] + "\n",
+                         "### Translation\n", (row["translation"] or f"[{row['status']}]") + "\n"])
+        for label, field in (("Note", "note"), ("Source issue", "source_issue")):
+            if row.get(field):
+                sections.append(f"{label} — {row[field]}\n")
+    write_text(out / "bilingual.md", "\n".join(sections))
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("inventory", type=Path)
-    p.add_argument("translations", type=Path)
-    p.add_argument("--glossary", type=Path)
-    p.add_argument("--out", required=True, type=Path)
-    args = p.parse_args()
-    inputs = {path.resolve() for path in (args.inventory, args.translations, args.glossary) if path}
-    audit_file, bilingual_file = args.out / "audit.json", args.out / "bilingual.md"
-    if inputs.intersection({audit_file.resolve(), bilingual_file.resolve()}):
-        raise ValueError("Outputs would overwrite an input file")
-    audit, bilingual = inspect(read(args.inventory), read(args.translations), read_terms(args.glossary))
-    args.out.mkdir(parents=True, exist_ok=True)
-    bilingual_file.write_text(bilingual.rstrip() + "\n", encoding="utf-8")
-    audit_file.write_text(json.dumps(audit, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"requires_review": audit["requires_review"], **audit["totals"]}))
-    return 1 if audit["requires_review"] else 0
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("inventory", type=Path)
+    parser.add_argument("translations", type=Path)
+    parser.add_argument("--glossary", type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        report, alignment = audit(read_json(args.inventory), read_json(args.translations),
+                                  read_json(args.glossary) if args.glossary else [])
+        write_review(args.out, report, alignment)
+    except (ValueError, OSError) as exc:
+        print(f"review: {exc}", file=sys.stderr)
+        return 2
+    print(f"{report['complete_blocks']}/{report['blocks']} covered, {report['unresolved_count']} unresolved")
+    return 1 if report["unresolved_count"] or report["inventory_warnings"] or not alignment else 0
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except (OSError, ValueError) as exc:
-        print("Input or output error: " + str(exc), file=sys.stderr)
-        sys.exit(2)
+    sys.exit(main())

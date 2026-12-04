@@ -1,24 +1,16 @@
 [
   {
-    "source": "reference sensor",
-    "target": "参考传感器",
-    "evidence": "source.txt, lines 1 and 3",
+    "source": "reference channel",
+    "target": "参考通道",
     "bind_quantity": true
   },
   {
-    "source": "dark current",
-    "target": "暗电流",
-    "evidence": "source.txt, line 1"
-  },
-  {
-    "source": "sampling interval",
-    "target": "采样间隔",
-    "evidence": "source.txt, line 3"
-  },
-  {
-    "source": "test sensor",
-    "target": "测试传感器",
-    "evidence": "source.txt, line 3",
+    "source": "trial channel",
+    "target": "试验通道",
     "bind_quantity": true
+  },
+  {
+    "source": "estimator",
+    "target": "估计器"
   }
 ]

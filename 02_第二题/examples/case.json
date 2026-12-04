@@ -1,0 +1,70 @@
+{
+  "case_id": "synthetic-telemetry",
+  "task": "Translate the supplied synthetic text into Chinese.",
+  "output_contract": {
+    "type": "object",
+    "required": [
+      "case_id",
+      "status",
+      "sections",
+      "sources",
+      "uncertainties",
+      "change_records"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "case_id": {
+        "const": "synthetic-telemetry"
+      },
+      "status": {
+        "enum": [
+          "partial",
+          "complete"
+        ]
+      },
+      "sections": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "locator",
+            "original",
+            "translation"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "locator": {
+              "type": "string"
+            },
+            "original": {
+              "type": "string"
+            },
+            "translation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pages": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      },
+      "sources": {
+        "type": "array"
+      },
+      "uncertainties": {
+        "type": "array"
+      },
+      "change_records": {
+        "type": "array"
+      }
+    }
+  }
+}

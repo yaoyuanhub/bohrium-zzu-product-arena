@@ -1,99 +1,119 @@
-"""Build a paragraph inventory from UTF-8 text, Markdown or a text-layer PDF."""
+"""Extract candidate text blocks with physical page or line anchors."""
+
 import argparse
-import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-BLOCK_START = re.compile(r"^\s*(?:#{1,6}\s+|[-*+]\s+|\d+\.\s+|(?:Figure|Fig\.|Table)\s+\d+\b|[图表]\s*\d+)")
-TABLE_ROW = re.compile(r"^\s*\|")
+from common import require, write_json
 
 
-def paragraphs(page):
-    lines = page.splitlines()
-    first = 0
-    for index, line in enumerate(lines):
-        boundary = not line.strip() or BLOCK_START.match(line) or TABLE_ROW.match(line)
-        if boundary and first < index:
-            yield first + 1, index, "\n".join(lines[first:index])
-            first = index
-        if not line.strip():
-            first = index + 1
-        elif TABLE_ROW.match(line) or re.match(r"^\s*#{1,6}\s+", line):
-            yield index + 1, index + 1, line
-            first = index + 1
-    if first < len(lines):
-        yield first + 1, len(lines), "\n".join(lines[first:])
-
-
-def load_pages(path, layout):
-    if path.suffix.lower() == ".pdf":
-        command = ["pdftotext", "-enc", "UTF-8"]
+def extract_pdf(source, first, last, layout):
+    executable = shutil.which("pdftotext")
+    problems = []
+    if executable:
+        command = [executable, "-enc", "UTF-8"]
+        if first is not None or last is not None:
+            command += ["-f", str(first or 1)]
+        if last is not None:
+            command += ["-l", str(last)]
         if layout:
             command.append("-layout")
         try:
-            result = subprocess.run(command + [str(path.resolve()), "-"], capture_output=True, timeout=90)
-            if result.returncode:
-                raise ValueError(result.stderr.decode("utf-8", "replace").strip()[:300])
-            text = result.stdout.decode("utf-8-sig")
-        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-            try:
-                import fitz
-            except ImportError:
-                raise ValueError(f"pdftotext unavailable or failed ({error}); PyMuPDF unavailable. Inspect original pages.") from error
-            with fitz.open(path) as doc:
-                if doc.needs_pass:
-                    raise ValueError("PDF is encrypted; obtain readable material")
-                pages = [page.get_text("text", sort=True) for page in doc]
-            return pages, True, "PyMuPDF sorted text (pdftotext fallback)"
-        paged = True
-        method = "pdftotext -layout" if layout else "pdftotext"
-    elif path.suffix.lower() in {".txt", ".md"}:
-        text = path.read_text(encoding="utf-8-sig")
-        paged = "\f" in text
-        method = "UTF-8 text"
+            run = subprocess.run(command + [str(source), "-"], capture_output=True, timeout=90)
+            if run.returncode == 0:
+                pages = run.stdout.decode("utf-8").replace("\r\n", "\n").split("\f")
+                if pages[-1] == "":
+                    pages.pop()
+                expected = last - (first or 1) + 1 if last is not None else None
+                require(pages and (expected is None or len(pages) == expected),
+                        "Requested range exceeds the physical PDF pages")
+                return pages, "pdftotext", problems
+            problems.append("pdftotext: " + run.stderr.decode("utf-8", errors="replace").strip())
+        except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
+            problems.append(f"pdftotext: {exc}")
+    try:
+        import fitz
+    except ImportError as exc:
+        details = "; ".join(problems) or "pdftotext unavailable"
+        raise ValueError(f"PDF extraction unavailable ({details}). Use declared rendering/OCR tools.") from exc
+    try:
+        with fitz.open(str(source)) as doc:
+            start, stop = first or 1, last or len(doc)
+            require(not doc.needs_pass, "PDF requires a password")
+            require(1 <= start <= stop <= len(doc), "Requested range exceeds the physical PDF pages")
+            return [doc[i].get_text(sort=layout) for i in range(start - 1, stop)], "PyMuPDF", problems
+    except RuntimeError as exc:
+        raise ValueError(f"PyMuPDF: {exc}") from exc
+
+
+def anchored(lines, first=1):
+    """Return each contiguous nonblank group with inclusive line bounds."""
+    start = None
+    group = []
+    for number, line in enumerate([*lines, ""], first):
+        if line.strip():
+            if start is None:
+                start = number
+            group.append(line)
+        elif group:
+            yield start, number - 1, "\n".join(group)
+            start, group = None, []
+
+
+def inventory(source, first, last, layout):
+    require(source.is_file(), f"Source does not exist: {source}")
+    require((first is None or first > 0) and (last is None or last >= (first or 1)),
+            "Invalid inclusive range")
+    blocks = []
+    warnings = []
+    suffix = source.suffix.lower()
+    if suffix == ".pdf":
+        pages, method, notes = extract_pdf(source, first, last, layout)
+        for number, page in enumerate(pages, first or 1):
+            groups = list(anchored(page.splitlines()))
+            for start, end, original in groups:
+                blocks.append({"id": f"p{number:04d}-l{start:04d}", "pages": [number],
+                               "anchor": f"PDF physical page {number}, extracted lines {start}-{end}",
+                               "source": original})
+            if not groups:
+                reason = f"Physical page {number} has no extracted text. Check rendered page and OCR availability."
+                blocks.append({"id": f"p{number:04d}-no-text", "pages": [number],
+                               "anchor": f"PDF physical page {number}", "source": "", "source_issue": reason})
+        notes.append("Verify read order, captions, tables, formulas and page labels against the rendered original.")
     else:
-        raise ValueError("Provide a PDF, UTF-8 .txt or .md; use a format-aware reader for other sources.")
-    pages = text.split("\f")
-    if len(pages) > 1 and not pages[-1].strip():
-        pages.pop()
-    return pages, paged, method
+        require(suffix in {".txt", ".md", ".markdown"}, "Supported formats: UTF-8 TXT/Markdown and PDF")
+        require(not layout, "--layout is for PDF")
+        lines = source.read_text(encoding="utf-8-sig").splitlines()
+        if first is not None or last is not None:
+            require((last or first or 1) <= len(lines), "Requested range exceeds text lines")
+        for start, end, original in anchored(lines[(first or 1) - 1:last], first or 1):
+            blocks.append({"id": f"l{start:04d}", "anchor": f"lines {start}-{end}", "source": original})
+        if not blocks:
+            warnings.append("The selected text range contains no nonblank content.")
+        method, notes = "UTF-8 text", []
+    return {"source_file": source.name, "method": method, "extraction_notes": notes,
+            "warnings": warnings, "blocks": blocks}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("inventory", type=Path)
-    parser.add_argument("--layout", action="store_true", help="Ask pdftotext to retain physical layout")
-    parser.add_argument("--first", type=int, default=1, help="First physical page, inclusive")
-    parser.add_argument("--last", type=int, help="Last physical page, inclusive")
+    parser.add_argument("--first", type=int)
+    parser.add_argument("--last", type=int)
+    parser.add_argument("--layout", action="store_true")
     args = parser.parse_args()
-    if args.source.resolve() == args.inventory.resolve():
-        raise ValueError("Inventory and source must have different paths")
-    pages, paged, method = load_pages(args.source, args.layout)
-    last = len(pages) if args.last is None else args.last
-    if not 1 <= args.first <= last <= len(pages):
-        raise ValueError("Requested page range is outside the available material")
-    blocks, warnings = [], []
-    for page_num in range(args.first, last + 1):
-        page = pages[page_num - 1]
-        if not page.strip():
-            warnings.append(f"{args.source.name}, page {page_num}: no extracted text; inspect the original.")
-        for first, end, value in paragraphs(page):
-            prefix = f"p{page_num:04d}-" if paged else ""
-            location = f"physical page {page_num}, " if paged else ""
-            blocks.append({"id": f"{prefix}L{first:04d}", "anchor": f"{args.source.name}, {location}lines {first}-{end}", "source": value})
-    if not blocks and not warnings:
-        warnings.append("The selected scope yielded no source blocks.")
-    inventory = {"document": args.source.name, "extraction_method": method, "blocks": blocks, "warnings": warnings}
-    args.inventory.parent.mkdir(parents=True, exist_ok=True)
-    args.inventory.write_text(json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"{len(blocks)} source blocks, {len(warnings)} extraction warnings")
+    try:
+        require(args.source.resolve() != args.inventory.resolve(), "Inventory must use a separate path")
+        write_json(args.inventory, inventory(args.source, args.first, args.last, args.layout))
+    except (OSError, ValueError) as exc:
+        print(f"read_source: {exc}", file=sys.stderr)
+        return 2
+    return 0
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
-        sys.exit(str(exc))
+    sys.exit(main())
