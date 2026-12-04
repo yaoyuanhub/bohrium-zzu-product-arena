@@ -38,18 +38,41 @@ def read_text(path):
     return data.decode("utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
 
 
+def text_lines(path):
+    with Path(path).open("rb") as stream:
+        marker = stream.read(2)
+    encoding = "utf-16" if marker in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    with Path(path).open(encoding=encoding) as stream:
+        for line in stream:
+            yield line.rstrip("\n")
+
+
 def load(path):
     return parse_json(read_text(path))
 
 
+class JsonFieldError(ValueError):
+    def __init__(self, at, message):
+        self.at = at
+        super().__init__(message + " at " + at)
+
+
 def parse_json(text):
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("duplicate JSON key: " + key)
-            result[key] = value
-        return result
+    class ObjectPairs(list):
+        pass
+
+    def unique(node, at=""):
+        if isinstance(node, ObjectPairs):
+            result = {}
+            for key, value in node:
+                child = at + "/" + escape(key)
+                if key in result:
+                    raise JsonFieldError(child, "duplicate JSON key")
+                result[key] = unique(value, child)
+            return result
+        if isinstance(node, list):
+            return [unique(value, at + "/" + str(index)) for index, value in enumerate(node)]
+        return node
 
     def invalid(value):
         raise ValueError("non-finite JSON constant: " + value)
@@ -60,7 +83,8 @@ def parse_json(text):
             raise ValueError("out-of-range JSON number: " + value)
         return result
 
-    return json.loads(text, object_pairs_hook=unique, parse_constant=invalid, parse_float=finite_float)
+    return unique(json.loads(text, object_pairs_hook=ObjectPairs,
+                             parse_constant=invalid, parse_float=finite_float))
 
 
 def linked(path):
@@ -84,17 +108,42 @@ def relative(root, name):
         candidate = candidate / part
         if linked(candidate):
             raise ValueError("linked path: " + name)
-    candidate.resolve(strict=True).relative_to(root)
     if not candidate.is_file():
         raise ValueError("not a regular file: " + name)
-    return candidate
+    resolved = candidate.resolve(strict=True)
+    resolved.relative_to(root)
+    return resolved
 
 
-def inventory(root, excluded):
-    root = Path(root)
-    items, errors = [], []
-    if linked(root) or not root.is_dir():
-        raise ValueError("input root must be a real directory")
+class InputFiles:
+    """Validate input locations before assigning control or material roles."""
+
+    def __init__(self, root, excluded=()):
+        self.root = Path(root)
+        if linked(self.root) or not self.root.is_dir():
+            raise ValueError("input root must be a real directory")
+        self.root = self.root.resolve(strict=True)
+        self.errors = []
+        self.controls = set()
+        extra = set(excluded)
+        for name in sorted(CONTROL | extra):
+            try:
+                # Strict resolution returns the file's actual spelling on Windows.
+                self.controls.add(relative(self.root, name).as_posix())
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as exc:
+                if name in extra:
+                    self.errors.append({"file": name, "error": str(exc)})
+
+    def classify(self, name):
+        path = relative(self.root, name)
+        return path, path.as_posix() in self.controls
+
+
+def inventory(files):
+    root = files.root
+    items, errors = [], list(files.errors)
 
     def walk(directory):
         try:
@@ -114,13 +163,14 @@ def inventory(root, excluded):
                 elif not stat.S_ISREG(info.st_mode):
                     kind = "special"
                 else:
-                    with path.open("rb") as stream:
+                    actual, control = files.classify(name)
+                    with actual.open("rb") as stream:
                         stream.read(1)
-                    kind = ("control" if name in excluded else
+                    kind = ("control" if control else
                             "large" if info.st_size > MAX_SCAN else
                             "text" if path.suffix.lower() in TEXT else "native")
                 items.append({"file": name, "kind": kind, "bytes": info.st_size})
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 items.append({"file": name, "kind": "unreadable"})
                 errors.append({"file": name, "error": str(exc)})
 

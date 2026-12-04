@@ -1,0 +1,6 @@
+{
+  "configuration_version": "stage-demo",
+  "default_hold_ms": 20,
+  "archived_parameter_name": "dwell",
+  "homing_check": "origin reached"
+}

@@ -1,4 +1,4 @@
-# Traceable Methods v1
+# Traceable Methods v1.1
 
 用于从已完成或已记录的科研工作中整理方法与实验章节，支持新写、限定范围改稿及证据复核。Agent 负责读原件、作科学判断和写正文。随包脚本检查定位、候选参数、运行归属、数值、覆盖和结果契约，还可复算独立单位的配对结果和查询勘误下游。
 
@@ -10,7 +10,7 @@
 
 ## 可复跑的合成示例
 
-合成场景是往复位移台的非生物计量。阅读 [案例任务](examples/input/task.md)、[运行日志](examples/input/run.txt)、[例稿](examples/output/section.md) 和 [结果清单](examples/output/result.json)。数值与装置为示例。 [结果模板](examples/result-template.json) 按本案例契约填写。案例标识保持整数，状态取原 schema 枚举，主稿与参数表用输出根相对路径，证据锚点指向输入，变更和作者待核项独立列出。新案例从其完整约定重新组装结果。
+合成场景是往复位移台计量。阅读 [任务](examples/input/task.md)、[配置](examples/input/controller.json)、[日志](examples/input/run.txt)、[基线说明](examples/input/reference.txt)、[例稿](examples/output/section.md)、[参数表](examples/output/parameters.md) 和 [结果](examples/output/result.json)。CSV 源表由示例命令生成，装置与量值均为示意。[结果模板](examples/result-template.json) 对应 [本例契约](examples/input/case.json)。case_id 保持整数，status 取本例枚举，deliverables 指向输出根的稿件与参数表，sources 指向输入材料，changes 与 author_checks 记录改动和待核。新案例按自己的字段和状态重组。
 
 从安装目录以外运行。下例使用 POSIX shell，可将 SKILL 设为解包目录绝对路径。
 
@@ -28,4 +28,4 @@ python "$SKILL/scripts/paired.py" "$WORK/demo/input/pairs.csv" --id unit --left 
 python "$SKILL/scripts/impact.py" "$WORK/demo/corrections.tsv" --changed footnote
 ~~~
 
-示例的主要数值与稿件可机械复核。已注明的校准档案缺口使回读命令返回 3，表示保留人工待核项。详情见 [核验边界](references/verification.md)。示例只验证本地接口与写作路径，正式案例和增益由赛事匹配评测给出。
+生成的编辑件在 WORK/demo/output，运行日志和表格在 WORK/demo/input。清点、定位及契约检查成功时返回 0，示例回读因校准缺口和共享源回看返回 3，正文及结果仍可使用。[八项核验与降级](references/verification.md)

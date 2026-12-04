@@ -1,7 +1,7 @@
 """Inventory an input root without reading linked resources."""
 import argparse
 
-from common import CONTROL, cli, inventory
+from common import InputFiles, cli, inventory
 
 
 def main():
@@ -9,7 +9,7 @@ def main():
     parser.add_argument("root")
     parser.add_argument("--exclude", action="append", default=[])
     args = parser.parse_args()
-    items, errors = inventory(args.root, CONTROL.union(args.exclude))
+    items, errors = inventory(InputFiles(args.root, args.exclude))
     return {"items": items, "errors": errors}, 3 if errors else 0
 
 

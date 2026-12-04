@@ -85,6 +85,8 @@ def attribution(claim, records, observation_refs):
     if target is not None:
         target_info = identities.get(target)
         if target_info and target_info["scope"].get("artifact"):
+            if expected.get("artifact") and expected["artifact"] not in target_info["scope"]["artifact"]:
+                errors.append("formal registry names a different artifact")
             if len(target_info["runs"]) == 1 and not target_info["uncertain"]:
                 registered = target_info["runs"][0]
                 if expected_run and expected_run != registered:

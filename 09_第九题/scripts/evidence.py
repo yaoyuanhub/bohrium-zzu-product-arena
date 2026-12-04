@@ -6,7 +6,7 @@ from decimal import Decimal, localcontext
 from pathlib import Path
 
 from common import (NUMBER, TABLES, cli, decimal, lexical, load, pointer_tokens, pointer_value,
-                    positive, quantity, read_text, relative, rows)
+                    positive, quantity, read_text, relative, rows, text_lines)
 from run_identity import attribution, mentions
 
 LINE = re.compile(r"L([1-9]\d*)(?:-L([1-9]\d*))?")
@@ -73,6 +73,7 @@ def source_record(root, source):
             raise ValueError("manual_source requires precise location and nonempty transcription")
         return None
     record = location(path, source["at"])
+    record["origin"] = path.as_posix()
     quote = source["quote"]
     if not isinstance(quote, str) or not quote.strip() or quote not in record["selected"]:
         raise ValueError("quote is absent from the exact location")
@@ -211,25 +212,100 @@ def verify_numbers(claim, records, errors, manual):
     return leaf_refs
 
 
-def audit(root, ledger, draft):
+def scoped_passage(check, claim, ref, record, manual):
+    required = [check["subject"], check["condition"]]
+    if "value" in check:
+        required.append(check["value"])
+    if any(not isinstance(fragment, str) or not fragment for fragment in required):
+        raise ValueError("subject, condition and any value must be nonempty literal fragments")
+    if record is None:
+        manual.append("same_passage requires checking the original native record")
+        return
+    def has_fragment(passage, fragment):
+        left = r"(?<![A-Za-z0-9_.-])" if re.match(r"[A-Za-z0-9_]", fragment) else ""
+        right = r"(?![A-Za-z0-9_.-])" if re.search(r"[A-Za-z0-9_]$", fragment) else ""
+        return re.search(left + re.escape(fragment) + right, passage) is not None
+
+    original = record["context"]
+    if any(not has_fragment(original, fragment) for fragment in required):
+        raise ValueError("subject, condition or value absent from the same source record")
+    lines = original.splitlines() if LINE.fullmatch(record["at"]) else [original]
+    candidates = [line for line in lines if all(has_fragment(line, f) for f in required)]
+    if not candidates:
+        manual.append("subject and condition span original lines; verify record membership")
+        return
+    # A text record can mention several subjects with an explicit repeated field.
+    subject_key = re.match(r"([\w.-]+)\s*[:=]", check["subject"])
+    if LINE.fullmatch(record["at"]):
+        split = []
+        for line in candidates:
+            if not subject_key:
+                clauses = re.split(r"[;；|]", line)
+                if len(clauses) > 1:
+                    manual.append("same original line has multiple clauses; verify how conditions attach")
+                split.extend(clauses)
+                continue
+            separator = re.compile(r"(?<![\w.-])" + re.escape(subject_key[1]) + r"\s*[:=]")
+            starts = [match.start() for match in separator.finditer(line)]
+            if len(starts) > 1:
+                manual.append("same original line names multiple subjects; confirm exact clause and meaning")
+                split.extend(line[a:b] for a, b in zip(starts, starts[1:] + [len(line)]))
+            else:
+                split.append(line)
+        candidates = split
+    operands = list(claim.get("numbers", [])) + list(claim.get("quantities", []))
+    for derivation in claim.get("derived", []):
+        operands.extend(derivation.get("operands", []))
+    values = [item for item in operands if item.get("ref") == ref]
+
+    def contains(passage, item):
+        if "source_unit" not in item:
+            return exact_number(passage, item["source"])
+        unit = item["source_unit"]
+        header = record.get("column", "")
+        return measure_in(passage, item["source"], unit) or bool(
+            header.endswith(("(" + unit + ")", "[" + unit + "]"))
+            and measure_in(record["selected"], item["source"], ""))
+
+    if not any(all(has_fragment(candidate, fragment) for fragment in required) and
+               all(contains(candidate, item) for item in values) for candidate in candidates):
+        raise ValueError("subject, condition and bound values do not belong to the same clause")
+
+
+def audit(root, ledger, draft, artifact_root=None):
     claims = ledger["claims"]
     if not isinstance(claims, list):
         raise ValueError("claims must be an array")
-    results, spans = [], []
+    results, documents, spans = [], {None: draft}, {}
     ids = Counter(claim["id"] for claim in claims)
     for claim in claims:
         text, cid = claim["text"], claim["id"]
         errors, manual, records = [], [], {}
+        artifact = claim.get("artifact")
+        if artifact not in documents:
+            try:
+                if artifact_root is None:
+                    raise ValueError("claim artifact requires an output root")
+                documents[artifact] = read_text(relative(artifact_root, artifact))
+            except LOCATIONS as exc:
+                errors.append("claim artifact: " + str(exc))
+        document = documents.get(artifact, "")
         if not isinstance(cid, str) or not cid.strip() or ids[cid] != 1:
             errors.append("claim ID empty, invalid or duplicated")
         if not isinstance(text, str) or not text.strip():
             errors.append("claim text is empty or invalid")
             text = ""
-        positions = [m.start() for m in re.finditer("(?=" + re.escape(text) + ")", draft)] if text else []
+        positions = [m.start() for m in re.finditer("(?=" + re.escape(text) + ")", document)] if text else []
         if len(positions) != 1:
             errors.append("claim text must occur exactly once in draft")
         else:
-            spans.append((positions[0], positions[0] + len(text)))
+            spans.setdefault(artifact, []).append((positions[0], positions[0] + len(text)))
+        position = positions[0] if len(positions) == 1 else None
+        draft_at = None
+        if position is not None:
+            a = document.count("\n", 0, position) + 1
+            b = document.count("\n", 0, position + len(text.rstrip("\n"))) + 1
+            draft_at = "L%d-L%d" % (a, b) if a != b else "L%d" % a
         sources = claim.get("sources", [])
         if not isinstance(sources, list):
             raise ValueError("claim sources must be an array")
@@ -244,20 +320,19 @@ def audit(root, ledger, draft):
                     records[index] = record
             except LOCATIONS as exc:
                 errors.append("source %d: %s" % (index, exc))
-        for key, fields in (("same_passage", ("subject", "condition")), ("scope", ("source",))):
+        for key in ("same_passage", "scope"):
             for check in claim.get(key, []):
                 try:
                     ref = check["ref"]
                     if type(ref) is not int or not 1 <= ref <= len(sources):
                         raise ValueError("source reference out of range")
                     quote = sources[ref - 1]["quote"]
-                    if key == "scope" and (not check["written"] or check["written"] not in text):
+                    if key == "same_passage":
+                        scoped_passage(check, claim, ref, records.get(ref), manual)
+                    elif not check["written"] or check["written"] not in text:
                         raise ValueError("written scope absent from claim")
-                    if any(not check[field] or check[field] not in quote for field in fields):
-                        raise ValueError("scope or condition absent from the same source quote")
-                    if key == "same_passage" and ref in records and LINE.fullmatch(records[ref]["at"]):
-                        if not any(all(check[f] in line for f in fields) for line in quote.splitlines()):
-                            raise ValueError("subject and condition occur on different original lines")
+                    elif not check["source"] or check["source"] not in quote:
+                        raise ValueError("scope absent from the original quote")
                 except LOCATIONS as exc:
                     errors.append(key + ": " + str(exc))
         leaf_refs = verify_numbers(dict(claim, text=text, sources=sources), records, errors, manual)
@@ -271,24 +346,34 @@ def audit(root, ledger, draft):
                 refs = claim.get("run_identity", {}).get("refs", [])
                 if any(type(ref) is not int or not 1 <= ref <= len(sources) or ref == target for ref in refs):
                     raise ValueError("invalid observation reference")
+                if target in records:
+                    formal = records[target]
+                    observations = set(refs) | leaf_refs if refs or leaf_refs else set(records) - {target}
+                    if any((records[ref]["origin"], records[ref]["context"]) ==
+                           (formal["origin"], formal["context"]) for ref in observations if ref in records):
+                        errors.append("formal registry and observation use the same original record")
                 conflicts, notes = attribution(dict(claim, text=text), records, leaf_refs)
                 errors.extend(conflicts)
                 manual.extend(notes)
             except LOCATIONS + (AttributeError,) as exc:
                 errors.append(str(exc))
-        results.append({"id": cid, "offset": positions[0] if len(positions) == 1 else None,
+        anchors = [{"file": source.get("file"), "at": source.get("at"), "quote": source.get("quote"),
+                    "state": "located" if i in records else "manual" if source.get("manual_source") else "unverified"}
+                   for i, source in enumerate(sources, 1)]
+        results.append({"id": cid, "offset": position, "artifact": artifact, "at": draft_at, "sources": anchors,
                         "evidence_count": len(records), "errors": errors, "manual": manual,
                         "status": "errors" if errors else "needs_review" if manual else "mechanical_ok"})
     unregistered = []
-    for line in re.finditer(r"[^\n]+", draft):
-        pieces = list(line[0])
-        for start, end in spans:
-            a, b = max(start, line.start()), min(end, line.end())
-            if a < b:
-                pieces[a - line.start():b - line.start()] = " " * (b - a)
-        if any(mentions("".join(pieces))):
-            unregistered.append({"at": "L%d" % (draft.count("\n", 0, line.start()) + 1),
-                                 "text": line[0]})
+    for artifact, document in documents.items():
+        for line in re.finditer(r"[^\n]+", document):
+            pieces = list(line[0])
+            for start, end in spans.get(artifact, []):
+                a, b = max(start, line.start()), min(end, line.end())
+                if a < b:
+                    pieces[a - line.start():b - line.start()] = " " * (b - a)
+            if any(mentions("".join(pieces))):
+                unregistered.append({"artifact": artifact, "at": "L%d" % (document.count("\n", 0, line.start()) + 1),
+                                     "text": line[0]})
     statuses = {row["status"] for row in results}
     return {"claims": results, "unregistered_attributions": unregistered,
             "status": "errors" if "errors" in statuses else "needs_review" if
@@ -296,10 +381,10 @@ def audit(root, ledger, draft):
 
 
 def matches(path, literal, limit, key=None):
-    text = read_text(path)
     if path.suffix.lower() == ".json" and key is not None:
         from settings import json_items
 
+        text = read_text(path)
         result = [{"at": row["at"], "value": row["value"], "context": location(path, row["at"], text)["context"]}
                   for row in json_items(load(path), str(path)) if row["key"].lower() == key.lower()]
     elif path.suffix.lower() in TABLES and key is not None:
@@ -313,13 +398,17 @@ def matches(path, literal, limit, key=None):
         from common import assignments
 
         result = []
-        for line_number, line in enumerate(text.splitlines(), 1):
+        for line_number, line in enumerate(text_lines(path), 1):
             if literal is not None and literal not in line:
                 continue
             fields = assignments(line) if key is not None else {}
             if key is not None and key.lower() not in fields:
                 continue
-            obj = {"at": "L%d" % line_number, "context": line}
+            start = max(0, line.lower().find((literal or key or "").lower()) - 100) if len(line) > 320 else 0
+            excerpt = line[start:start + 320]
+            obj = {"at": "L%d" % line_number, "context": excerpt}
+            if len(line) > len(excerpt):
+                obj.update(context_column=start + 1, context_omitted=len(line) - len(excerpt))
             if key is not None:
                 obj["value"] = fields[key.lower()]
             result.append(obj)
@@ -343,6 +432,7 @@ def main():
     verify.add_argument("root")
     verify.add_argument("ledger")
     verify.add_argument("draft")
+    verify.add_argument("--artifact-root", type=Path)
     args = parser.parse_args()
     if args.action == "read":
         if args.at:
@@ -356,7 +446,7 @@ def main():
             except LOCATIONS as exc:
                 errors.append({"file": str(path), "error": str(exc)})
         return {"files": files, "errors": errors}, 3 if errors else 0
-    result = audit(args.root, load(args.ledger), read_text(args.draft))
+    result = audit(args.root, load(args.ledger), read_text(args.draft), args.artifact_root)
     return result, {"mechanical_ok": 0, "errors": 1, "needs_review": 3}[result["status"]]
 
 

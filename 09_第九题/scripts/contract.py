@@ -3,16 +3,17 @@ import argparse
 import re
 from pathlib import Path
 
-from common import cli, escape, load, pointer_value, relative
+from common import JsonFieldError, cli, escape, load, pointer_value, relative
 
 TYPES = {"object": (dict,), "array": (list,), "string": (str,), "integer": (int,),
          "number": (int, float), "boolean": (bool,), "null": (type(None),)}
 KEYWORDS = {"$schema", "$id", "title", "description", "$comment", "examples", "default",
             "type", "required", "properties", "items", "enum", "const", "additionalProperties",
             "minLength", "maxLength", "minItems", "maxItems", "pattern",
-            "minimum", "maximum", "format", "x-artifact"}
+            "minimum", "maximum", "format", "x-artifact", "x-source", "x-extensions"}
 SCHEMA_SHAPE = KEYWORDS - {"title", "description", "default", "examples", "format", "$comment"}
 PATH_FORMATS = {"artifact-path", "relative-artifact-path", "relative-path"}
+SOURCE_FORMATS = {"source-path", "input-path"}
 
 
 def same_value(a, b):
@@ -116,9 +117,17 @@ def check_schema(schema, value, at, errors, manual, paths):
         elif not any(same_value(value, candidate) for candidate in schema["enum"]):
             error("value is outside enum")
     fmt = schema.get("format")
-    if schema.get("x-artifact") is True or isinstance(fmt, str) and fmt in PATH_FORMATS:
-        paths.add(at)
-    elif fmt:
+    artifact = schema.get("x-artifact") is True or isinstance(fmt, str) and fmt in PATH_FORMATS
+    source = schema.get("x-source") is True or isinstance(fmt, str) and fmt in SOURCE_FORMATS
+    extensions = schema.get("x-extensions", [])
+    if not isinstance(extensions, list) or any(not isinstance(s, str) or not s.startswith(".") for s in extensions):
+        review("x-extensions must be an array of suffixes")
+        extensions = []
+    if artifact and source:
+        review("field declares both input and output path roles")
+    elif artifact or source:
+        paths[at, "source" if source else "artifact"] = extensions
+    elif fmt or extensions:
         review("interpret format: " + str(fmt))
     if isinstance(value, dict):
         required = schema.get("required", [])
@@ -164,35 +173,45 @@ def check_schema(schema, value, at, errors, manual, paths):
                 error("does not satisfy " + key)
 
 
-def check(case, result, root, pointers):
+def check(case, result, root, pointers, input_root=None, source_pointers=()):
     schema, notes, _ = contract(case)
     manual = [{"at": "", "reason": note} for note in notes]
-    errors, paths = [], set(pointers)
+    errors = []
+    paths = {(pointer, "artifact"): [] for pointer in pointers}
+    paths.update({(pointer, "source"): [] for pointer in source_pointers})
     if not isinstance(result, dict):
         return {"errors": [{"at": "", "error": "result must be a JSON object"}],
                 "manual": manual, "status": "errors"}
     if "case_id" not in result or not same_value(case["case_id"], result["case_id"]):
         errors.append({"at": "/case_id", "error": "must preserve original case_id value and type"})
     check_schema(schema, result, "", errors, manual, paths)
-    for pointer in sorted(paths):
+    verified = []
+    for (pointer, role), extensions in sorted(paths.items()):
+        location_root = input_root if role == "source" else root
+        if location_root is None:
+            manual.append({"at": pointer, "reason": "source paths require an explicit input root"})
+            continue
         try:
-            values = pointer_value(result, pointer)
-            if isinstance(values, str):
-                values = [values]
+            raw = pointer_value(result, pointer)
+            values = [raw] if isinstance(raw, str) else raw
             if not isinstance(values, list):
-                raise ValueError("artifact requires a relative path string or list of strings")
+                raise ValueError(role + " requires a relative path string or list of strings")
         except (ValueError, KeyError, IndexError, TypeError) as exc:
-            errors.append({"at": pointer, "error": "artifact field: " + str(exc)})
+            errors.append({"at": pointer, "error": role + " field: " + str(exc)})
             continue
         for i, value in enumerate(values):
+            at = pointer if isinstance(raw, str) else pointer + "/" + str(i)
             try:
-                with relative(root, value).open("rb") as handle:
+                path = relative(location_root, value)
+                if extensions and path.suffix.lower() not in {s.lower() for s in extensions}:
+                    raise ValueError("expected file extension " + " or ".join(extensions))
+                with path.open("rb") as handle:
                     if not handle.read(1):
-                        raise ValueError("empty artifact")
+                        raise ValueError("empty " + role)
+                verified.append({"at": at, "path": value, "role": role})
             except (OSError, ValueError, TypeError) as exc:
-                errors.append({"at": pointer if isinstance(pointer_value(result, pointer), str)
-                               else pointer + "/" + str(i), "error": str(exc), "path": value})
-    return {"errors": errors, "manual": manual,
+                errors.append({"at": at, "error": str(exc), "path": value})
+    return {"errors": errors, "manual": manual, "verified_paths": verified,
             "status": "errors" if errors else "needs_review" if manual else "mechanical_ok"}
 
 
@@ -206,13 +225,19 @@ def main():
     verify.add_argument("result")
     verify.add_argument("--output-root", required=True, type=Path)
     verify.add_argument("--artifact", action="append", default=[])
+    verify.add_argument("--input-root", type=Path)
+    verify.add_argument("--source", action="append", default=[])
     args = parser.parse_args()
     case = load(args.case)
     if args.action == "inspect":
         schema, manual, original = contract(case)
         return {"case_id": case["case_id"], "constraints": schema, "original": original,
                 "manual": manual + ["read task, semantic constraints, output filenames and previews"]}, 0
-    report = check(case, load(args.result), args.output_root, args.artifact)
+    try:
+        result = load(args.result)
+    except JsonFieldError as exc:
+        return {"errors": [{"at": exc.at, "error": str(exc)}], "manual": [], "status": "errors"}, 1
+    report = check(case, result, args.output_root, args.artifact, args.input_root, args.source)
     return report, {"mechanical_ok": 0, "errors": 1, "needs_review": 3}[report["status"]]
 
 

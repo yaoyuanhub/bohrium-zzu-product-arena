@@ -89,43 +89,168 @@
           "quote": "同一部件配对；差值为末次减初次"
         }
       ]
+    },
+    {
+      "id": "reference",
+      "text": "外部报告 stage-ref v2 的复位读数仅作描述性参照，档案未提供其采集预算及部件映射。",
+      "sources": [
+        {
+          "file": "reference.txt",
+          "at": "L1",
+          "quote": "外部报告 stage-ref v2 提供复位后的读数，未归档采集预算及部件映射。"
+        }
+      ]
+    },
+    {
+      "id": "en-proc",
+      "text": "We ran the stage along a reciprocating trajectory and retained a final reading for each component after homing.",
+      "sources": [
+        {
+          "file": "protocol.txt",
+          "at": "L1",
+          "quote": "往复轨迹；回到原点才保留每个部件的末次读数"
+        }
+      ]
+    },
+    {
+      "id": "en-run",
+      "text": "The main acquisition run R17 used a dwell time of 35 ms.",
+      "sources": [
+        {
+          "file": "run.txt",
+          "at": "L2",
+          "quote": "override dwell from 20 ms to 35 ms"
+        },
+        {
+          "file": "observations.csv",
+          "at": "R2C3",
+          "quote": "35"
+        },
+        {
+          "file": "registry.csv",
+          "at": "R2C1",
+          "quote": "summary"
+        }
+      ],
+      "target_ref": 3,
+      "run_identity": {
+        "group": "track",
+        "phase": "acquisition",
+        "refs": [
+          1,
+          2
+        ]
+      },
+      "quantities": [
+        {
+          "written": "35",
+          "written_unit": "ms",
+          "source": "35",
+          "source_unit": "ms",
+          "ref": 1
+        },
+        {
+          "written": "35",
+          "written_unit": "ms",
+          "source": "35",
+          "source_unit": "ms",
+          "ref": 2
+        }
+      ]
+    },
+    {
+      "id": "en-delta",
+      "text": "We calculated each paired difference as the final reading minus the initial reading from the same component.",
+      "sources": [
+        {
+          "file": "protocol.txt",
+          "at": "L4",
+          "quote": "同一部件配对；差值为末次减初次"
+        }
+      ]
+    },
+    {
+      "id": "en-scope",
+      "text": "We used readings from the external stage-ref v2 report as a descriptive reference because its acquisition budget and component mapping were unavailable.",
+      "sources": [
+        {
+          "file": "reference.txt",
+          "at": "L1",
+          "quote": "外部报告 stage-ref v2 提供复位后的读数，未归档采集预算及部件映射。"
+        }
+      ]
     }
   ],
   "coverage": {
     "procedure": {
       "status": "addressed",
       "claims": [
-        "steps"
-      ]
+        "steps",
+        "en-proc"
+      ],
+      "task_requirement": {
+        "at": "task.md L3-L4",
+        "action": "写简短方法段落与参数表，并给出复现缺口与外部报告适用范围",
+        "element": "procedure"
+      }
     },
     "setup": {
       "status": "addressed",
       "claims": [
         "setup"
-      ]
+      ],
+      "task_requirement": {
+        "at": "task.md L3-L4",
+        "action": "写简短方法段落与参数表，并给出复现缺口与外部报告适用范围",
+        "element": "setup"
+      }
     },
     "parameters": {
       "status": "addressed",
       "claims": [
-        "dwell"
-      ]
+        "dwell",
+        "en-run"
+      ],
+      "task_requirement": {
+        "at": "task.md L3-L4",
+        "action": "写简短方法段落与参数表，并给出复现缺口与外部报告适用范围",
+        "element": "parameters"
+      }
     },
     "data_split": {
       "status": "addressed",
       "claims": [
         "cohort"
-      ]
+      ],
+      "task_requirement": {
+        "at": "task.md L3-L4",
+        "action": "写简短方法段落与参数表，并给出复现缺口与外部报告适用范围",
+        "element": "data_split"
+      }
     },
     "comparisons": {
       "status": "addressed",
       "claims": [
-        "compare"
-      ]
+        "compare",
+        "reference",
+        "en-delta",
+        "en-scope"
+      ],
+      "task_requirement": {
+        "at": "task.md L3-L4",
+        "action": "写简短方法段落与参数表，并给出复现缺口与外部报告适用范围",
+        "element": "comparisons"
+      }
     },
     "reproduction_limits": {
       "status": "limited",
       "claims": [],
-      "reason": "需本批回零校准记录才能重做仪器校准。"
+      "reason": "需本批回零校准记录才能重做仪器校准。",
+      "task_requirement": {
+        "at": "task.md L3-L4",
+        "action": "写简短方法段落与参数表，并给出复现缺口与外部报告适用范围",
+        "element": "reproduction_limits"
+      }
     }
   }
 }
