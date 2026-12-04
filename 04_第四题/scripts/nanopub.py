@@ -38,7 +38,7 @@ def run(args):
         root = args.case.resolve().parent
         for name, expected in index["documents"].items():
             actual = extract(under(root, name), name, expected["view"])
-            if actual != expected:
+            if encode(actual, compact=True) != encode(expected, compact=True):
                 raise ValueError(f"Index differs from original material: {name}")
         state = load(args.state) if args.state else {"case_id": case["case_id"], "status": "partial"}
         ledger, quality = compile_batches(index, catalog(index, case), case, state, [(args.draft.name, draft)])
