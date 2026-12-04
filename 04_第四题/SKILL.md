@@ -1,50 +1,29 @@
 ---
 name: nanopub-evidence
-description: 从论文、片段或图表抽取可独立核验的科研断言，校验主体、证据位置、来源与不确定性，按案例契约导出 JSON 和可选的四图 RDF。适用于 Nanopublication、科研结论证据绑定或核验。
+description: Read research papers and tables to answer questions, extract atomic scientific claims or verify supplied claims with replayable evidence and the required JSON or Nanopublication RDF outputs.
 ---
 
-# 论文断言与证据绑定 · v1.0
+# Nanopublication evidence
 
-## 开始一个案例
-
-读 /input/case.json、实际 task.md、材料清单及可用的 environment/resources.yaml。先列出任务中的每个问题、限定范围、要求的交付文件、字段、类型和枚举。一个问题可对应多个断言，一个未解问题也应有去向。先在 /app/work 保存问题清单、目标 result.json 的部分草稿和原材料路径；随解题进展更新。继续读取原文件。记录 case_id 原始类型、论文/补充材料的对应关系。相对路径以实际输入根为准。以下命令按真实路径替换变量，脚本相对安装目录，不要求联网或安装包。
+Open the case's `task.md` and `case.json` first. Identify each question or verification item, the required extraction scope, and the exact output fields. Run these commands from this skill's directory.
 
 ```sh
-S=/skills/weekly-skill
-P="$S/scripts/nanopub.py"
-W=/app/work
-O=/app/output
-mkdir -p "$W" "$O"
-python "$P" index --root /input --out "$W/index.json" /input/实际材料.pdf
-python "$P" find "$W/index.json" '关键短语'
+python -B scripts/study.py load --input /input --work /app/work --out /app/output
+python -B scripts/study.py read --work /app/work --span S1.3,S1.4
+python -B scripts/study.py build --work /app/work --fields /app/work/answers.json
 ```
 
-普通材料支持 UTF-8 文本、Markdown、JSON、JSONL、CSV/TSV、PDF 及单张图像。对嵌入 case.json 的材料，只在实际材料的数据指针上取证。索引只建一次，窗口用来找位置，再读整段、前后句及相关表注。PDF 默认使用 pdftotext，次选 pypdf；页号从 1 开始。失败时打开对应页的渲染图，核对跨栏顺序和 OCR 容易看错的负号、上标、希腊字母等。视觉锚点须亲眼查看页面，填写页、图/分面、框坐标和所见内容，不把图形估读当原文引句。适配其他格式时保留原始物、原始定位、派生方式和版本。
+Use IDs from the current load preview. If its complete quotes establish the answer and conditions, save your draft and go straight to build. Otherwise read the named sections, page, table cells and relevant methods or notes together. `read` returns exact text and the next part. Start writing findings while reading.
 
-## 从问题到断言
+For a PDF table, inspect the outline and read `--table table:i` or its printed-number alias, then select a returned row and column. For a visual object, read `--figure figure:4` or `--object equation:1`; render the supplied region if the claim depends on the image. When the selected witness is from OCR, read the original rendered region before accepting a numerical claim and record a visual context witness. Store verification outcomes in `state.json` under `verdicts` as described in the fields guide.
 
-1. 针对每个问题先标出候选证据。优先原始测量及对应图表，追查摘要简写、代词、处理组、范围、误差定义、单位与分母。注明研究论文报告的内容、论文引用他人的内容和本次推导分别是谁的主张。若有多个版本并列保留，核对更正记录后解释选择。
-2. **反事实拆分**。改动主语、结局或时间窗后，若前半句仍真而后半句可能假，拆成两条。均值与同一均值的误差、比较量与其基线、估计与置信区间属于同一个估计，请保存在同一条。保留否定、条件、“提示/可能”、估计范围。差异不显著仅支持未检出差异；等效结论另需界值和检验。相关关系保留变量方向、研究设计与调整条件。
-3. **最小充分性**。对每条问：仅凭这些证据，读者能否还原对象、结局、方向、数值、单位、比较、限定词？移除某段仍充分就删掉它。证据跨处时分别引用，如表号/表头、行标签和数值、脚注、方法段。文中未给的因果结论只记录作者假说；自行计算写输入、公式和单位。将矛盾两侧分别按来源表述，记录支持与反证和受影响的结论；不取平均掩盖矛盾。表中组间比较同时核对两格和正文冲突会否改变方向。
-4. **独立语义复核**。换回完整原句，逐项检查是否交换了主体和对照、遗漏否定、把误差当组间差、把技术重复当独立样本、将背景引用当本文发现。对每个问题写一行覆盖记录（问题 → 断言编号，或未决项及理由）。覆盖情况随契约映射到主结果或单列审计文件。置信依据指出保留/降低判断的具体证据。语句存在只能证明引文位置，语义仍由你复核。
+Save an array in `/app/work/batches/01.json`. Each claim has `local_id`, `subject`, `relation`, `object`, `statement`, `qualifiers`, `interpretation`, `basis`, `confidence`, and `evidence`. Supply a `span_id` or `file` and `locator` to let build select an evidence window. Add a precise `quote` when the region contains multiple groups, endpoints or readings. Attach context for methods, labels and footnotes, and counterevidence for opposing observations made under comparable conditions. Use `"claim_ids":["@local-id"]` in the requested answers. See [the field dictionary](references/fields.md).
 
-## 编译、交付与复读
+- **Answer questions.** Respond to every subquestion in its requested language. For each decisive claim, bind the original value, group, condition and endpoint. Attach the original unit and denominator when they matter.
+- **Extract a specified range.** Add the file and section or locator to `state.json` → `scope`. Bind each in-scope span or explain its exclusion under `skips`; skim candidate ranks only to prioritize reading.
+- **Verify supplied claims.** Preserve the original claim, verdict and reason in the requested result fields. Use the evidence to distinguish supported, supported only in a specified scope, contradicted, and unresolved. A contradiction needs the same comparison, metric, conditions and time. Keep local corrections tied to the precise affected result.
+- **Split independent propositions.** Read each statement with only its linked evidence visible. Verify the subject and comparator, direction, scope, uncertainty and attribution. Preserve a hypothesis as a hypothesis, a nonsignificant test as a nonsignificant test and a source's unreported endpoint as a gap.
 
-按 [字段字典](fields.md)、[词表](relations.json) 和 [最小草稿](examples/gw/draft.json) 写工作区 draft.json。给出原材料相对路径、locator、原文最短可定位引句和角色。遇到相同引句出现多次，用检索返回的块内 start 或逐字 prefix/suffix 消歧。禁止为使校验通过修改材料。全文或某字段不可访问、未报告、证据不足、矛盾、技术故障应具体注明涉及的问题和人工复核入口。
+Use `state.json` for uncertainty, source metadata and actual edits. Build a partial result after the first grounded batch. Inspect `quality.json` for `CHECK` errors, material `REVIEW` risks, evidence fixes and `UNCOVERED` scope. Re-read the identified original, correct the draft or record an evidence-bound confirmation when human review is needed. Complete the requested fields and files before setting success. For PDF layout use a physical page or block, and follow the figure and table entries from the load outline.
 
-```sh
-python "$P" build "$W/index.json" "$W/draft.json" --out "$W/compiled"
-```
-
-build 输出逐条 ledger.json 与 nanopubs.nq。退出 2 时读 rejected 中的候选序号和原因，保留已通过部分，按原文修复再运行；若输入结构或环境失败，读标准错误并保留先前草稿。read-back 前检查本次命令状态，避免取到旧产物。若无可用证据，交付含明确原因的部分/无法判断结果。
-
-**评测主入口是 /app/output/result.json**。读取本次 case 的 output_contract，按其字段和层次从 ledger 映射、填充原问题答案与必要说明，暂存为工作区 projected.json。枚举、语言和空值按原契约。数字尽量同时给机器可读的数值、单位、区间或不等号。明确区分“题目询问能否推断，答案为无法推断”和“题目要求的估值仍缺失”，运行状态及理由据此选择。不得只交 ledger、仅写生成脚本或用示例代替。默认一起导出 RDF 和完整 ledger；仅约束 JSON 字段时也可保留旁件。若文件清单限制为单一 JSON，使用 deliver 的 --json-only 参数。最后运行：
-
-```sh
-python "$P" deliver /input/case.json "$W/projected.json" "$W/compiled/ledger.json" --out "$O"
-python "$P" check /input/case.json "$O/result.json"
-python "$S/scripts/replay.py" "$W/compiled/ledger.json" --root /input
-```
-
-replay 从原文件重新计算指纹，再取出每一处引文与上下文。记录复放失败或需人工查看的图像数。复读原始 task.md 核对嵌套字段、全部交付件和覆盖记录。检查器对正式 JSON Schema 可用 jsonschema（可选），对字段映射只做可判断的检查，见 warnings。限时优先交付已复核结论并注明待核项。教学与维护见 [使用说明](README.md)。
-
+When needed, see [workflow](references/workflow.md) for evidence and numerical decisions, [operations](references/operations.md) for tables, PDF rendering, exports and replay, and [the teaching example](examples/README.md) for a complete small run.

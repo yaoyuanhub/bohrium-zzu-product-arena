@@ -1,0 +1,455 @@
+[
+  {
+    "local_id": "p01",
+    "subject": "Rigid-mount drift",
+    "relation": "measured_value",
+    "object": "2 mm",
+    "statement": "With the rigid mount at 20 °C, the median drift after 10 minutes was 2 mm.",
+    "qualifiers": {
+      "mount": "rigid",
+      "temperature": "20 °C",
+      "time": "10 minutes",
+      "statistic": "median"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:5",
+        "quote": "With the rigid mount at 20 °C, the median drift after 10 minutes was 2 mm.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p02",
+    "subject": "Flexible-mount drift",
+    "relation": "measured_value",
+    "object": "5 mm",
+    "statement": "With the flexible mount at 20 °C, the median drift after 10 minutes was 5 mm.",
+    "qualifiers": {
+      "mount": "flexible",
+      "temperature": "20 °C",
+      "time": "10 minutes",
+      "statistic": "median"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:7",
+        "quote": "With the flexible mount at 20 °C, the median drift after 10 minutes was 5 mm.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p03",
+    "subject": "Signed calibration offset",
+    "relation": "measured_value",
+    "object": "−0.4 mm",
+    "statement": "The signed calibration offset of sensor A was −0.4 mm.",
+    "qualifiers": {},
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:9",
+        "quote": "The signed calibration offset of sensor A was −0.4 mm.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p04",
+    "subject": "Sampling sequence",
+    "relation": "uses_method",
+    "object": "100 Hz",
+    "statement": "The photodiode output was sampled at 100 Hz.",
+    "qualifiers": {},
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:11",
+        "quote": "The photodiode output was sampled at 100 Hz.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p05",
+    "subject": "Warm-enclosure jitter",
+    "relation": "greater_than",
+    "object": "cool-enclosure jitter",
+    "statement": "In the no-load runs, jitter was higher in the warm enclosure than in the cool enclosure.",
+    "qualifiers": {
+      "load": "none"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:13",
+        "quote": "In the no-load runs, jitter was higher in the warm enclosure than in the cool enclosure.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p06",
+    "subject": "Raw output after averaging",
+    "relation": "decreases",
+    "object": "noise amplitude",
+    "statement": "In the repeat run, averaging reduced noise amplitude in the raw output.",
+    "qualifiers": {
+      "run": "repeat"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:15",
+        "quote": "In the repeat run, averaging reduced noise amplitude in the raw output.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p07",
+    "subject": "Sensor A humidity trend",
+    "relation": "associated_with",
+    "object": "humidity",
+    "statement": "Sensor A drift was positively associated with humidity across the observed room conditions.",
+    "qualifiers": {
+      "environment": "observed room conditions"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:17",
+        "quote": "Sensor A drift was positively associated with humidity across the observed room conditions.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p08",
+    "subject": "Ambient-light test",
+    "relation": "no_detected_difference",
+    "object": "difference in bias",
+    "statement": "The ambient-light test did not detect a bias difference at the stated threshold.",
+    "qualifiers": {
+      "threshold": "stated test threshold"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:19",
+        "quote": "The ambient-light test did not detect a bias difference at the stated threshold.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p09",
+    "subject": "Calibration runs across the two modes",
+    "relation": "equivalent_within",
+    "object": "±0.5 mm",
+    "statement": "The two modes met the prespecified equivalence margin of ±0.5 mm for calibration offset.",
+    "qualifiers": {
+      "endpoint": "calibration offset",
+      "margin": "±0.5 mm"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:21",
+        "quote": "The two modes met the prespecified equivalence margin of ±0.5 mm for calibration offset.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p10",
+    "subject": "Calibration under outdoor conditions",
+    "relation": "has_property",
+    "object": "not measured",
+    "statement": "The group did not measure outdoor calibration drift.",
+    "qualifiers": {
+      "setting": "outdoors"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:23",
+        "quote": "The group did not measure outdoor calibration drift.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p11",
+    "subject": "Warm-up drift",
+    "relation": "hypothesizes",
+    "object": "thermal expansion",
+    "statement": "The authors suggest that thermal expansion might explain warm-up drift.",
+    "qualifiers": {
+      "attribution": "authors' proposed explanation"
+    },
+    "interpretation": "hypothesis",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "moderate",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:25",
+        "quote": "The authors suggest that thermal expansion might explain warm-up drift.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p12",
+    "subject": "Baseline threshold",
+    "relation": "measured_value",
+    "object": "0.8 V",
+    "statement": "In the corrected table, the baseline threshold for channel B was 0.8 V.",
+    "qualifiers": {
+      "channel": "B",
+      "version": "corrected"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:27",
+        "quote": "The correction replaces the channel B baseline threshold with 0.8 V.",
+        "role": "support",
+        "purpose": "corrected value"
+      }
+    ]
+  },
+  {
+    "local_id": "p13",
+    "subject": "Channel A baseline",
+    "relation": "has_property",
+    "object": "unaffected",
+    "statement": "The correction does not change the baseline for channel A.",
+    "qualifiers": {
+      "channel": "A",
+      "version": "corrected"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:29",
+        "quote": "The correction does not change the baseline for channel A.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p14",
+    "subject": "Endurance log",
+    "relation": "has_property",
+    "object": "same run as the report",
+    "statement": "The endurance appendix reuses the report's original run.",
+    "qualifiers": {
+      "attribution": "same run"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:31",
+        "quote": "The endurance appendix reuses the report's original run.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p15",
+    "subject": "Sensor A bias claim",
+    "relation": "other",
+    "object": "conflicting measurements",
+    "statement": "Records give opposing signs for Sensor A bias in the standard configuration.",
+    "qualifiers": {
+      "sensor": "A",
+      "condition": "standard configuration"
+    },
+    "interpretation": "disputed",
+    "basis": "The two records give opposite results under the same recorded condition.",
+    "confidence": "moderate",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:33",
+        "quote": "The lab log reports positive bias for sensor A in the standard configuration.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      },
+      {
+        "file": "laboratory.txt",
+        "locator": "line:35",
+        "quote": "The audit sheet reports negative bias for sensor A in the standard configuration.",
+        "role": "counter",
+        "purpose": "opposing report under the same named configuration"
+      }
+    ]
+  },
+  {
+    "local_id": "p16",
+    "subject": "Lamp rotation",
+    "relation": "uses_method",
+    "object": "fixed mount",
+    "statement": "A fixed mount was used during lamp rotation.",
+    "qualifiers": {
+      "procedure": "lamp rotation"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:37",
+        "quote": "A fixed mount was used during lamp rotation.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p17",
+    "subject": "Output after removing the shield",
+    "relation": "increases",
+    "object": "background level",
+    "statement": "In the paired bench intervention, removing the shield increased the background level.",
+    "qualifiers": {
+      "design": "paired bench intervention"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:39",
+        "quote": "In the paired bench intervention, removing the shield increased the background level.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p18",
+    "subject": "Battery operation",
+    "relation": "less_than",
+    "object": "mains-powered jitter",
+    "statement": "Jitter on battery power was lower than jitter on mains power in the isolated test.",
+    "qualifiers": {
+      "setting": "isolated test"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:41",
+        "quote": "Jitter on battery power was lower than jitter on mains power in the isolated test.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p19",
+    "subject": "Control series",
+    "relation": "has_property",
+    "object": "same exposure time",
+    "statement": "The control series used the same exposure time as the treated series.",
+    "qualifiers": {
+      "reference": "treated series"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:43",
+        "quote": "The control series used the same exposure time as the treated series.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  },
+  {
+    "local_id": "p20",
+    "subject": "Long-term failure rate",
+    "relation": "has_property",
+    "object": "not reported",
+    "statement": "The report does not provide a long-term failure rate.",
+    "qualifiers": {
+      "time": "long term"
+    },
+    "interpretation": "reported",
+    "basis": "The cited teaching passage specifies the result or its scope.",
+    "confidence": "high",
+    "evidence": [
+      {
+        "file": "laboratory.txt",
+        "locator": "line:45",
+        "quote": "The report does not provide a long-term failure rate.",
+        "role": "support",
+        "purpose": "directly stated observation or scope"
+      }
+    ]
+  }
+]

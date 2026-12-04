@@ -1,0 +1,45 @@
+Synthetic optical bench teaching material
+
+Results
+
+With the rigid mount at 20 °C, the median drift after 10 minutes was 2 mm.
+
+With the flexible mount at 20 °C, the median drift after 10 minutes was 5 mm.
+
+The signed calibration offset of sensor A was −0.4 mm.
+
+The photodiode output was sampled at 100 Hz.
+
+In the no-load runs, jitter was higher in the warm enclosure than in the cool enclosure.
+
+In the repeat run, averaging reduced noise amplitude in the raw output.
+
+Sensor A drift was positively associated with humidity across the observed room conditions.
+
+The ambient-light test did not detect a bias difference at the stated threshold.
+
+The two modes met the prespecified equivalence margin of ±0.5 mm for calibration offset.
+
+The group did not measure outdoor calibration drift.
+
+The authors suggest that thermal expansion might explain warm-up drift.
+
+The correction replaces the channel B baseline threshold with 0.8 V.
+
+The correction does not change the baseline for channel A.
+
+The endurance appendix reuses the report's original run.
+
+The lab log reports positive bias for sensor A in the standard configuration.
+
+The audit sheet reports negative bias for sensor A in the standard configuration.
+
+A fixed mount was used during lamp rotation.
+
+In the paired bench intervention, removing the shield increased the background level.
+
+Jitter on battery power was lower than jitter on mains power in the isolated test.
+
+The control series used the same exposure time as the treated series.
+
+The report does not provide a long-term failure rate.
