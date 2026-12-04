@@ -1,0 +1,3 @@
+# Default editing: no mandatory third-party Python packages.
+# Resource and archive checks: Python 3.8+ standard library.
+# Native document editing and preview use tools available in the case environment.
