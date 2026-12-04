@@ -1,0 +1,25 @@
+{
+  "case_id": "tutorial-ceramic-coupon",
+  "output_contract": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["case_id", "status", "artifacts", "uncertainty"],
+    "properties": {
+      "case_id": {"type": "string"},
+      "status": {"enum": ["success", "partial", "unable"]},
+      "artifacts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["manuscript", "review", "changes", "audit", "facts"],
+        "properties": {
+          "manuscript": {"type": "string", "format": "relative-path"},
+          "review": {"type": "string", "format": "relative-path"},
+          "changes": {"type": "string", "format": "relative-path"},
+          "audit": {"type": "string", "format": "relative-path"},
+          "facts": {"type": "string", "format": "relative-path"}
+        }
+      },
+      "uncertainty": {"type": "array", "items": {"type": "string", "minLength": 1}}
+    }
+  }
+}

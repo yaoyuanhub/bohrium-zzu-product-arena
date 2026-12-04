@@ -1,69 +1,105 @@
-"""Create editable source-anchored sentence candidates. No text is marked as reviewed."""
+"""Build a byte-bound sentence inventory for UTF-8 Markdown, text and TeX."""
 import argparse
-import hashlib
-import json
-from pathlib import Path
+import bisect
 import re
-import sys
+from pathlib import Path
 
-from revise import CODE, MATH
+from common import decode, digest, execute, json_bytes, publish
+
+FENCE = re.compile(r"^[ \t]*(\x60{3,}|~{3,})")
+HEADING = re.compile(r"^[ \t]*(?:#{1,6}[ \t]+|\\(?:sub)*section\*?\b|\\chapter\*?\b)")
+LAYOUT = re.compile(r"^[ \t]*(?:[|>]|[-*+]\s|\d+[.)]\s|---+\s*$|\\(?:begin|end)\{)")
+DISPLAY = re.compile(r"^[ \t]*(\${2}|\\\[|\\begin\{(?:equation|align|gather|multline|displaymath)\*?\})")
+LITERAL = re.compile(
+    r"(?<!\x60)(\x60+)(?!\x60)[^\n]*?(?<!\x60)\1(?!\x60)|"
+    r"(?<!\\)\$\$[\s\S]*?(?<!\\)\$\$|(?<!\\)\$(?:\\.|[^$\r\n])+(?<!\\)\$|"
+    r"\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|"
+    r"https?://[^\s<>)]+[A-Za-z0-9/#=_-]|"
+    r"\b(?:e\.g|i\.e|et\s+al|cf|vs|figs?|eqs?|refs?|no|dr|prof|mr|mrs|"
+    r"approx|vol|sec|resp|dept)\.|"
+    r"\b(?:[A-Za-z]\.){2,}|(?<=\d)\.(?=\d)",
+    re.IGNORECASE,
+)
+END = re.compile(r"[。！？!?…]+[”’」』）\"')\]]*|\.+[”’」』）\"')\]]*(?=\s|$)")
 
 
-BREAK = re.compile(r"""(?:[。！？!?]+|[.]+)(?:[”’」』）"']*)(?=\s|$|[\u3000-\u9fff])""")
-# Common scientific abbreviations are case-insensitive; an isolated initial is upper-case only.
-ABBREVIATION = re.compile(r"(?:(?i:\b(?:figs?|eqs?|refs?|dr|prof|vs|al|no|approx|dept)|e\.g|i\.e)|\b[A-Z])\.$")
-ENVIRONMENT = re.compile(r"\\begin\{(equation\*?|align\*?|gather\*?|verbatim|tabular\*?)\}[\s\S]*?\\end\{\1\}")
-FENCE = re.compile(r"(?m)^[ \t]*(\x60{3,}|~{3,})[^\r\n]*(?:\r?\n|\r)[\s\S]*?^[ \t]*\1[ \t]*(?=\r?$)")
-
-
-def candidate_spans(text):
-    # Mask only for locating boundaries. Every quote later comes from the untouched input.
+def positions(text, offset=0):
     masked = list(text)
-    for pattern in (FENCE, ENVIRONMENT, CODE, MATH):
-        for match in pattern.finditer(text):
-            masked[match.start():match.end()] = "x" * (match.end() - match.start())
-    view = "".join(masked)
-    for block in re.finditer(r"[^\r\n]+", view):
-        data = block.group()
-        if not data.strip():
-            continue
-        left = block.start()
-        cuts = []
-        if not data.lstrip().startswith(("#", "|", "\\section", "\\subsection")):
-            for stop in BREAK.finditer(data):
-                if data[stop.start()] == "." and ABBREVIATION.search(data[max(0,stop.start()-12):stop.end()]):
-                    continue
-                cuts.append(block.start() + stop.end())
-        for right in cuts + [block.end()]:
-            chunk = text[left:right]
-            start = left + len(chunk) - len(chunk.lstrip())
-            end = right - len(chunk) + len(chunk.rstrip())
-            if end > start:
-                yield start, end
-            left = right
+    for match in LITERAL.finditer(text):
+        masked[match.start():match.end()] = "x" * len(match.group())
+    start = 0
+    for boundary in list(END.finditer("".join(masked))) + [None]:
+        stop = boundary.end() if boundary else len(text)
+        segment = text[start:stop]
+        if segment.strip():
+            yield offset + start + len(segment) - len(segment.lstrip()), offset + start + len(segment.rstrip())
+        start = stop
 
 
-def seed(source_path, location):
-    raw = source_path.read_bytes()
-    text = raw.decode("utf-8-sig")
+def segments(text):
+    cursor = 0
+    prose_start = None
+    block_end = None
+    for line in text.splitlines(keepends=True):
+        fence = FENCE.match(line)
+        display = DISPLAY.match(line)
+        kind = None
+        if block_end:
+            kind = "layout"
+            if block_end.fullmatch(line.strip()):
+                block_end = None
+        elif fence:
+            delimiter = fence.group(1)
+            block_end = re.compile(re.escape(delimiter[0]) + "{" + str(len(delimiter)) + ",}")
+            kind = "layout"
+        elif display:
+            marker = display.group(1)
+            closing = {"$$": "$$", r"\[": r"\]"}.get(marker, marker.replace("begin", "end"))
+            if closing not in line[display.end():]:
+                block_end = re.compile(re.escape(closing))
+            kind = "layout"
+        elif HEADING.match(line):
+            kind = "heading"
+        elif LAYOUT.match(line):
+            kind = "structure"
+        if kind or not line.strip():
+            if prose_start is not None:
+                yield from ((a, b, "prose") for a, b in positions(text[prose_start:cursor], prose_start))
+                prose_start = None
+            if kind and line.strip():
+                yield cursor + len(line) - len(line.lstrip()), cursor + len(line.rstrip()), kind
+        elif prose_start is None:
+            prose_start = cursor
+        cursor += len(line)
+    if prose_start is not None:
+        yield from ((a, b, "prose") for a, b in positions(text[prose_start:], prose_start))
+
+
+def inventory(path, locator):
+    data = path.read_bytes()
+    text = decode(data)
+    locator = locator or path.name
+    starts = [0] + [match.end() for match in re.finditer(r"\r\n|[\r\n]", text)]
     rows = []
-    for i, (start, end) in enumerate(candidate_spans(text), 1):
-        original = text[start:end]
-        rows.append(dict(id=f"S{i:04}", before=original, after=original, types=["pending"], reason=""))
-    return dict(source=location, sha256=hashlib.sha256(raw).hexdigest(), terms=[], style={}, rows=rows)
+    for number, (start, end, kind) in enumerate(segments(text), 1):
+        line = bisect.bisect_right(starts, start)
+        column = start - starts[line - 1] + 1
+        sentence = text[start:end]
+        rows.append({"id": "M{:04d}".format(number), "locator": "{} / line {}, column {}".format(locator, line, column),
+                     "kind": kind, "before": sentence, "after": sentence, "types": ["pending"], "reason": ""})
+    return {"source": path.name, "sha256": digest(data), "style": {}, "terms": [], "rows": rows}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("plan", type=Path)
+    parser.add_argument("--locator", help="Original file, native document anchor or JSON Pointer")
+    args = parser.parse_args()
+    plan = inventory(args.source, args.locator)
+    publish(args.plan.parent, {args.plan.name: json_bytes(plan)}, exclusive=True)
+    print("{} candidates".format(len(plan["rows"])))
 
 
 if __name__ == "__main__":
-    args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("source", type=Path)
-    args.add_argument("plan", type=Path)
-    args.add_argument("--locator", help="original file, page range or JSON pointer")
-    ns = args.parse_args()
-    try:
-        plan = seed(ns.source, ns.locator or ns.source.name)
-        ns.plan.parent.mkdir(parents=True, exist_ok=True)
-        with ns.plan.open("x", encoding="utf-8") as target:
-            json.dump(plan, target, ensure_ascii=False, indent=2)
-    except (OSError, ValueError) as err:
-        sys.exit("prepare error: " + str(err))
-    print(f"{len(plan['rows'])} candidate rows. Check segmentation and edit all pending decisions.")
+    raise SystemExit(execute(main))

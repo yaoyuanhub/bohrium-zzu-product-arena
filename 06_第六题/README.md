@@ -1,19 +1,17 @@
 # 写作02｜学术语言润色
 
-本作品供研究者和编辑 Agent 润色学术稿件。它从同一份逐句编辑记录生成可编辑正文和修改说明，并帮助作者核对数值对应的实验组、引文支持的分句，以及结论适用的条件。版本为 v1.0.0。
+**polish-academic-manuscript v1.0.0** 面向中文、英文和中英转换的学术稿件。将 [Skill 入口](SKILL.md)、稿件、任务说明和可用底稿交给能读写文件的 Agent，得到完整可编辑稿、逐句审校记录、术语首现和三向事实核查。脚本使用 Python 3.8+ 标准库，可离线运行。
 
-## 从一个段落开始
-
-将本目录交给能读写文件的 Agent，请它依照 [Skill 入口](SKILL.md) 润色你的稿件，并说明目标语言、受众和体裁。已有术语表、字数限制或需要保留的 LaTeX 片段，可随稿一并提供。
-
-在本目录运行下列命令即可重放教学示例。脚本只使用 Python 3.8 及以上版本的标准库。
+从本目录复跑教学例，先用新路径生成候选，再应用样例给出的编辑决定。
 
 ```sh
-python scripts/revise.py examples/source.txt examples/plan.json work/demo
+python -B scripts/prepare.py examples/source.md tutorial-work/candidates.json
+python -B scripts/revise.py examples/source.md examples/plan.json tutorial-out
+python -B scripts/check_facts.py examples/facts.json tutorial-out/changes.json examples tutorial-out/fact-audit.json
 ```
 
-打开 `work/demo/polished.txt` 查看英文成稿。`review.md` 列出逐句理由，`changes.json` 保存源句位置，`audit.json` 记录数值、术语和限定语的核查提示。示例中将复数主语 signals 的谓语由 was 改为 were，并保留采样频率、图号和 may reflect 的推断强度。[完整调用示例](examples/usage.md)
+[完整教学例](examples/usage.md)随附可校验的 `result.json` 示例。输入格式、实际编辑理由、术语表和命题标注见[计划接口](references/plan.md)。证据关联见[三向事实核查](references/facts.md)，其他交付字段见[输出合同](references/contract.md)。
 
-## 用于自己的稿件
+候选句界、单位、引文和术语告警需要与原件核对。语义、语气、可否更正事实与证据权威性由执行 Agent 判断。Office 原生写回和 PDF／PNG 预览使用运行环境中的相应工具，复杂 JSON Schema 需要额外校验。教学例使用自编材料。
 
-先通过 `scripts/prepare.py` 从原稿生成候选句，再由编辑者逐句填写决定。候选句界需要人工或 Agent 检查。跨学科使用时，可按稿件指定术语和语体替换规则。涉及否定范围、比较对象与引文归属时，仍应逐句对照原稿。[规则格式](references/rules.md) · [编辑手册](references/editing.md) · [同题核对表](references/review.md)
+[官方题面](https://play.bohrium.com/challenge/product-arena-02-7051d92d)

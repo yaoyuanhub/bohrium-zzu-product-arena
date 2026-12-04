@@ -1,50 +1,89 @@
 {
-  "source": "examples/source.txt",
+  "source": "source.md",
+  "sha256": "fa5cc1cf05a967e5eefb53d60ae815229f790054118d40d09e0b5786468f42ec",
   "style": {
-    "genre": "Methods and interpretation",
-    "language": "English",
-    "audience": "instrumentation researchers"
+    "genre": "journal",
+    "language": "en",
+    "audience": "materials researchers"
   },
-  "terms": [
-    {
-      "concept": "drift",
-      "preferred": "sensor drift",
-      "aliases": [
-        "sensor drifting"
-      ],
-      "source": "source.txt, sentence 2"
-    }
-  ],
+  "terms": [],
   "rows": [
     {
-      "id": "P1.S1",
-      "before": "The signals was recorded at 5 kHz (Fig. 1).",
-      "after": "The signals were recorded at 5 kHz (Fig. 1).",
+      "id": "M0001",
+      "locator": "Teaching note / line 1, column 1",
+      "kind": "heading",
+      "before": "# Teaching note",
+      "after": "# Teaching note",
       "types": [
-        "agreement"
+        "layout"
       ],
-      "reason": "signals 为复数，谓语改为 were。保留采样频率、图号及被动语态。",
+      "reason": "Preserve the source heading."
+    },
+    {
+      "id": "M0002",
+      "locator": "Teaching note / line 3, column 1",
+      "kind": "prose",
+      "before": "The ceramic coupon were heated to 320 K.",
+      "after": "The ceramic coupon was heated to 320 K.",
+      "types": [
+        "grammar"
+      ],
+      "reason": "The subject coupon is singular, so use was in the passive clause.",
       "bindings": [
         [
-          "at 5 kHz (Fig. 1)",
-          "at 5 kHz (Fig. 1)"
+          "heated to 320 K",
+          "heated to 320 K"
         ]
       ]
     },
     {
-      "id": "P1.S2",
-      "before": "This pattern may reflect sensor drift [2].",
-      "after": "This pattern may reflect sensor drift [2].",
+      "id": "M0003",
+      "locator": "Teaching note / line 3, column 42",
+      "kind": "prose",
+      "before": "Only the coated face may expand during heating.",
+      "after": "Only the coated face may expand during heating.",
       "types": [
         "keep"
       ],
-      "reason": "may reflect 明确表示可能解释；术语与引文均与原稿一致。",
-      "bindings": [
-        [
-          "may reflect sensor drift [2]",
-          "may reflect sensor drift [2]"
-        ]
+      "reason": "Preserve the sentence and its scientific scope.",
+      "claims": [
+        {
+          "before": {
+            "quote": "Only the coated face may expand during heating.",
+            "strength": 2,
+            "relation": "possible expansion",
+            "scope": "Only the coated face; during heating."
+          },
+          "after": {
+            "quote": "Only the coated face may expand during heating.",
+            "strength": 2,
+            "relation": "possible expansion",
+            "scope": "Only the coated face; during heating."
+          }
+        }
       ]
+    },
+    {
+      "id": "M0004",
+      "locator": "Teaching note / line 5, column 1",
+      "kind": "heading",
+      "before": "# Results",
+      "after": "# Results",
+      "types": [
+        "layout"
+      ],
+      "reason": "Preserve the source heading."
+    },
+    {
+      "id": "M0005",
+      "locator": "Teaching note / line 7, column 1",
+      "kind": "prose",
+      "before": "The coated face remained visible at 320 K.",
+      "after": "The coated face remained visible at 320 K.",
+      "types": [
+        "keep"
+      ],
+      "reason": "Preserve the sentence and its scientific scope."
     }
   ]
 }

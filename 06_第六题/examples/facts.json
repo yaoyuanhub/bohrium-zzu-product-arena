@@ -1,0 +1,17 @@
+{
+  "facts": [
+    {
+      "id": "coupon-setpoint",
+      "context": "Run C ceramic coupon heating setpoint",
+      "source": {
+        "file": "readings.txt", "kind": "supplied-source", "line": 1,
+        "locator": "Teaching run log, line 1",
+        "quote": "Run C | ceramic coupon | heating setpoint: 320 K", "value": "320 K"
+      },
+      "mentions": [
+        {"row":"M0002","before":{"quote":"heated to 320 K","value":"320 K"},
+                       "after":{"quote":"heated to 320 K","value":"320 K"}}
+      ]
+    }
+  ]
+}
