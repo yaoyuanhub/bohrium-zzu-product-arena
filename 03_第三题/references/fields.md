@@ -13,6 +13,10 @@
 | `gaps[]` | `field`、`state`、`scope`、`reason`、`next`。区分未报告、范围外、不可读、冲突、缺失、工具失败。证据冲突的双方位置写在相应主张中。 |
 | `changes[]` | 实际变化和原因，例如表头复核后修正了哪条读数。 |
 
+论文卡沿用 `fields`，另有 `standard_fields` 中的 `research_question`、`data_sample`、`methods_conditions`、`findings`、`premises` 和 `limitations`。全篇任务需要六项都有结论或有据的边界。局部任务只覆盖涉及项。用 `ledger.card_slots` 明确槽位的 `claims`、`scope` 和 `status`。缺报或不适用时用 `not_reported` 或 `not_applicable`，并给 `reason` 和 `locators`（实际查找的块号）。局部范围外可给 `outside_scope` 和理由。
+
+知识点除术语、类型、定义和有证据的别名外，按需明确 `object`、`group`、`indicator`、`denominator`、`conditions` 和 `unit`。相同术语只有在意义与条件也一致时合并，保留所有独立主张和来源。不同条件用不同稳定 ID。JSON、Markdown 与 TSV 通过知识点和证据 ID 互查。
+
 `review.json` 用原任务 SHA-256、索引签名和当前底稿 SHA-256 绑定读者回读。写入实际对照说明。
 
 ```json

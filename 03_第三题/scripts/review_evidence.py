@@ -93,10 +93,14 @@ def prepare(index, ledger):
                     errors.append(claim["id"] + ": caption label disagrees with " + match["id"])
             if ev.get("panel"):
                 panel = re.escape(str(ev["panel"]))
-                if not re.search(r"\(\s*" + panel + r"\s*\)|\bpanel\s+" + panel + r"\b", excerpt, re.I):
+                if match.get("kind") not in {"caption", "fig"} or not match.get("label"):
+                    errors.append(claim["id"] + ": panel must reference an identified caption region")
+                elif not re.search(r"\(\s*" + panel + r"\s*\)|\bpanel\s+" + panel + r"\b", excerpt, re.I):
                     errors.append(claim["id"] + ": panel marker absent from caption excerpt")
                 else:
-                    review.append(claim["id"] + ": verify the caption clause belongs to panel " + ev["panel"])
+                    markers = set(re.findall(r"\(\s*([a-z])\s*\)|\bpanel\s+([a-z])\b", excerpt, re.I))
+                    message = "multiple panels in excerpt; confirm the clause for " if len(markers) > 1 else "verify the caption clause belongs to panel "
+                    review.append(claim["id"] + ": " + message + ev["panel"])
             if ev.get("cells") and match.get("label") and ev.get("label") != match["label"]:
                 errors.append(claim["id"] + ": identify the indexed table label " + match["label"])
         cited = " ".join(e.get("quote", "") for e in claim.get("evidence", []))

@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import sys
 from source_index import norm, read_json, write_json
+from study_views import knowledge_lines, knowledge_views, references, standard_fields
+from pdf_tables import cell_match
 
 
 NUMBER = r"[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?"
@@ -116,6 +118,9 @@ def location(block, docs):
 
 def check_cell(block, cell):
     """Accept an unambiguous pipe-delimited row/column intersection."""
+    matched = cell_match(block, cell)
+    if matched is not None:
+        return bool(matched)
     if block.get("cells_review"):
         return False
     rows = block.get("rows")
@@ -168,6 +173,16 @@ def check_ledger(idx, ledger):
                 else:
                     stats["visual_manual"] += 1
                     review.append(cid + ": inspect original " + str(ev["visual"]))
+                    grid = ev.get("grid")
+                    if grid is not None:
+                        pg = grid.get("pdf_page")
+                        if (type(pg) is not int or not 0 < pg <= len(docs[ev["doc"]].get("pages", []))
+                                or not all(str(grid.get(k, "")).strip() for k in
+                                           ("label", "group", "row", "column", "value", "unit", "footnote"))
+                                or norm(str(grid.get("value", ""))) not in norm(ev["observation"])):
+                            errors.append(cid + ": visual grid is missing page, group, cell, unit, note or recorded value")
+                        else:
+                            stats["visual_grid_manual"] += 1
                 continue
             block = blocks.get(ev.get("block"))
             quote = norm(ev.get("quote", ""))
@@ -180,6 +195,8 @@ def check_ledger(idx, ledger):
             for cell in ev.get("cells", []):
                 if check_cell(block, cell):
                     stats["verified_cells"] += 1
+                    if cell_match(block, cell):
+                        stats["coordinate_cells"] += 1
                 else:
                     errors.append(cid + ": table header/row/value mismatch at " + ev["block"])
             for value in ev.get("values", []):
@@ -204,10 +221,13 @@ def check_ledger(idx, ledger):
             if type(key) is not int or not 0 <= key < len(evidence):
                 errors.append(cid + ": table binding has an invalid evidence index")
                 continue
-            required = {k: norm(str(target[k])) for k in ("row", "column", "value", "unit") if k in target}
+            required = {k: norm(str(target[k])) for k in
+                        ("row", "column", "value", "unit", "group", "label", "footnote", "pdf_page", "sample_n") if k in target}
+            ev = evidence[key]
+            candidates = ev["cells"] if "cells" in ev else [ev["grid"]] if "grid" in ev else []
             if not {"row", "column", "value"} <= required.keys() or not any(
                     all(norm(str(cell.get(k, ""))) == v for k, v in required.items())
-                    for cell in evidence[key].get("cells", [])):
+                    for cell in candidates):
                 errors.append(cid + ": table evidence does not match the claim's specified group, indicator or value")
     for answer in ledger.get("answers", []):
         refs = answer.get("claims", [])
@@ -260,9 +280,19 @@ def question_notes(idx, ledger):
     lines = ["# " + ledger["title"], "", "## 读者问题", ""]
     used = set()
     for answer in ledger["answers"]:
-        lines.extend(["### " + answer["question"], ""])
+        prefixed = answer.get("id", "") + " · " if answer.get("id") else ""
+        lines.extend(["### " + prefixed + answer["question"], ""])
+        if answer.get("response"):
+            lines.extend([answer["response"], ""])
         if answer.get("gap"):
             lines.extend(["[" + answer["status"] + "] " + answer["gap"], ""])
+        if answer.get("searched"):
+            lines.extend(["查找范围 " + answer.get("scope", "") + " · " + "、".join(answer["searched"]), ""])
+        for part in answer.get("parts", []):
+            lines.extend(["- **" + part["id"] + "** " + part.get("response", part.get("gap", "")) + " "
+                          + " ".join("[" + cid + "](#claim-" + cid + ")" for cid in part.get("claims", []))])
+        if answer.get("parts"):
+            lines.append("")
         for cid in answer["claims"]:
             c = claims[cid]
             if cid in used:
@@ -290,9 +320,14 @@ def question_notes(idx, ledger):
     lines.extend(["", "## 论文卡", ""])
     for field, entries in views["paper_card"]["fields"].items():
         lines.append("- " + field + "　" + "、".join("[" + c["claim"] + "](#claim-" + c["claim"] + ")" for c in entries))
+    for slot, record in views["paper_card"]["standard_fields"].items():
+        lines.append("- " + slot + " [" + record["status"] + "] " + record["scope"] + " "
+                     + " ".join("[" + ref + "](#src-" + ref + ")" for ref in record["sources"])
+                     + (" " + record["reason"] if record.get("reason") else ""))
     lines.extend(["", "## 知识点索引", ""])
     for term, refs in sorted(views["paper_card"]["term_index"].items()):
         lines.append("- " + term + "　" + "、".join("[" + cid + "](#claim-" + cid + ")" for cid in refs))
+    lines.extend(knowledge_lines(views["knowledge_points"]))
     if ledger.get("gaps"):
         lines.extend(["", "## 证据边界", ""])
         lines.extend("- " + g["field"] + " [" + g["state"] + "]　" + g["reason"] + "（核查范围为 " + g["scope"] + "。接管位置为 " + g["next"] + "）" for g in ledger["gaps"])
@@ -368,17 +403,27 @@ def make_views(idx, ledger):
             if "visual" in ev:
                 rec = {"file": docs[ev["doc"]]["file"], "locator": ev["visual"],
                        "observation": ev["observation"], "verification": "manual"}
+                if "grid" in ev:
+                    rec["grid"] = ev["grid"]
+                    rec["pdf_page"] = ev["grid"]["pdf_page"]
             else:
                 b = blocks[ev["block"]]
                 rec = {"file": docs[b["doc"]]["file"], "block": b["id"],
                        "locator": location(b, docs), "quote": ev["quote"]}
-                for field in ("pdf_page", "pdf_label", "printed_page", "native_id", "bbox", "label", "continuation_page"):
+                for field in ("pdf_page", "pdf_label", "printed_page", "native_id", "bbox", "label",
+                              "continuation_page", "continuation", "source_layer", "ocr_backend", "ocr_language"):
                     if field in b:
                         rec[field] = b[field]
                 for field in ("cells", "panel"):
                     if field in ev:
                         rec[field] = ev[field]
+                cell_proof = [cell_match(b, cell) for cell in ev.get("cells", [])]
+                if any(cell_proof):
+                    rec["cell_readback"] = [cell for cell in cell_proof if cell]
+                    if b.get("caption"):
+                        rec["table_caption"] = b["caption"]
             doc = docs[ev["doc"] if "visual" in ev else b["doc"]]
+            rec["document_id"] = doc["id"]
             if doc.get("sha256"):
                 rec["sha256"] = doc["sha256"]
             key = json.dumps(rec, ensure_ascii=False, sort_keys=True)
@@ -397,16 +442,23 @@ def make_views(idx, ledger):
             if term:
                 terms.setdefault(term, []).append(claim["id"])
     by_id = {note["id"]: note for section in sections.values() for note in section["notes"]}
-    answers = [dict(answer, sources=list(dict.fromkeys(e for cid in answer.get("claims", [])
-                   for e in by_id[cid]["sources"]))) for answer in ledger.get("answers", [])]
-    knowledge = []
-    for section in sections.values():
-        for note in section["notes"]:
-            knowledge.extend(dict(item, claim=note["id"], sources=note["sources"])
-                             for item in note.get("knowledge", []))
-    return {"paper_card": {"title": ledger["title"], "identity": ledger.get("identity", {}),
-                           "fields": fields, "term_index": terms, "questions": answers},
+    answers = [dict(answer, sources=references(answer.get("claims", []), by_id))
+               for answer in ledger.get("answers", [])]
+    knowledge = knowledge_views(by_id)
+    if ledger.get("_reviewed"):
+        for item in knowledge:
+            if item["verification"] == "indexed":
+                item["verification"] = "reviewed"
+    standard = standard_fields(ledger, by_id, sources.values())
+    identity = ledger.get("identity", {})
+    limitations = [dict(item) for field, items in fields.items()
+                   if field.casefold() in {"局限", "限制", "适用边界", "limitations", "limits"}
+                   for item in items]
+    return {"paper_card": {"title": ledger["title"], "identity": identity,
+                           "fields": fields, "term_index": terms, "questions": answers, "standard_fields": standard},
             "answers": answers, "knowledge_points": knowledge,
+            "citation_metadata": dict(identity, title=identity.get("title", ledger["title"])),
+            "limitations": [*limitations, *ledger.get("gaps", [])],
             "section_notes": list(sections.values()), "sources": list(sources.values()),
             "uncertainty": ledger.get("gaps", [])}
 
@@ -428,7 +480,9 @@ def check_contract(case, result):
 
     def simple_schema(rule, value, path):
         supported = {"type", "required", "properties", "items", "enum", "additionalProperties",
-                     "title", "description", "examples", "default", "$schema", "$comment"}
+                     "const", "minLength", "maxLength", "pattern", "minItems", "maxItems", "uniqueItems",
+                     "minProperties", "maxProperties", "minimum", "maximum", "exclusiveMinimum",
+                     "exclusiveMaximum", "title", "description", "examples", "default", "$schema", "$comment"}
         extra = set(rule) - supported
         if extra:
             errors.append(path + ": validation needs jsonschema for " + ", ".join(sorted(extra)))
@@ -438,9 +492,30 @@ def check_contract(case, result):
         if kinds and (not all(k in TYPES for k in kinds) or not any(is_type(value, k) for k in kinds)):
             errors.append(path + ": expected " + str(kind))
             return
-        if "enum" in rule and not any(json.dumps(value, sort_keys=True) == json.dumps(item, sort_keys=True)
-                                      for item in rule["enum"]):
+        def canonical(item):
+            return json.dumps(item, sort_keys=True, ensure_ascii=False)
+        if "enum" in rule and not any(canonical(value) == canonical(item) for item in rule["enum"]):
             errors.append(path + ": value outside enum")
+        if "const" in rule and canonical(value) != canonical(rule["const"]):
+            errors.append(path + ": value disagrees with const")
+        size_rules = {"str": ("minLength", "maxLength"), "list": ("minItems", "maxItems"),
+                      "dict": ("minProperties", "maxProperties")}
+        if type(value).__name__ in size_rules:
+            low, high = size_rules[type(value).__name__]
+            if low in rule and len(value) < rule[low]:
+                errors.append(path + ": below " + low)
+            if high in rule and len(value) > rule[high]:
+                errors.append(path + ": above " + high)
+        if isinstance(value, str) and "pattern" in rule and not re.search(rule["pattern"], value):
+            errors.append(path + ": pattern mismatch")
+        if isinstance(value, list) and rule.get("uniqueItems") and len(set(map(canonical, value))) != len(value):
+            errors.append(path + ": expected unique items")
+        if type(value) in (int, float):
+            bounds = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
+            for name, fails in zip(bounds, (lambda a, b: a < b, lambda a, b: a > b,
+                                            lambda a, b: a <= b, lambda a, b: a >= b)):
+                if name in rule and fails(value, rule[name]):
+                    errors.append(path + ": violates " + name)
         if isinstance(value, dict):
             props = rule.get("properties", {})
             for key in rule.get("required", []):
@@ -480,7 +555,7 @@ def check_contract(case, result):
         try:
             validator.check_schema(rule)
             for problem in validator(rule).iter_errors(value):
-                where = "".join("[" + str(k) + "]" for k in problem.absolute_path)
+                where = "".join("[%d]" % k if isinstance(k, int) else "." + k for k in problem.absolute_path)
                 errors.append(path + where + ": " + problem.message)
         except (exceptions.SchemaError, ValueError, LookupError, RuntimeError) as exc:
             errors.append(path + ": cannot validate schema: " + str(exc))

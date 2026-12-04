@@ -5,7 +5,7 @@ description: Turn supplied research papers and reader questions into section-ali
 
 # 文献总结与结构化笔记
 
-先读案例、交付契约和读者任务，编号记录所有问题。给读者可引用的直答、成立条件和原件定位，再按原文章节组织论文卡和知识点。使用任务要求的语种，保留原有变量名、数值、量纲与必要短引。
+先读案例、交付契约和读者任务。对照原文建立独立问题清单，逐条拆开复合要求，然后开始编写底稿。给读者可引用的直答、成立条件和原件定位，再按原文章节组织论文卡和知识点。
 
 ## 正常入口
 
@@ -13,15 +13,13 @@ description: Turn supplied research papers and reader questions into section-ali
 
 ```sh
 python3 "$S/scripts/notes_flow.py" init --case "$C" --work "$W" --out "$O"
-python3 "$S/scripts/notes_flow.py" index --case "$C" --work "$W"
-python3 "$S/scripts/notes_flow.py" outline --work "$W"
+python3 "$S/scripts/notes_flow.py" index --case "$C" --work "$W" --brief
 python3 "$S/scripts/notes_flow.py" locate --work "$W" --query "Table 2"
-python3 "$S/scripts/notes_flow.py" read --work "$W" --section D1.S003 --max-chars 8000
 ```
 
-- 解析前运行 `init`。若契约允许，保存合法的部分结果。否则按 [运行与契约](references/runtime.md) 查看 `partial.json`，保留阶段诊断，再继续解析。
-- 按任务确认材料清单。遇到平台自定义字段，用 `index --material CASE_RELATIVE_PATH` 逐一补充实际原件。查看解析警告和章节树。收到 `next` 时以 `read --cursor` 续读，或打开 `reading.txt`。检索命中后前后回读，核对定义、表头、组别和例外。
-- PDF 优先读对应物理页上的完整表或目标图区。用 `visual --document D1 --page 6` 渲染，按需添加 `--ocr eng`。回看原件校对 OCR、印刷页码、变量、负号、单位和表注。版面或取值不可判定时标记范围与接管位置。
+- `init` 冻结问题并按契约写早期结果。 `index --brief` 同时返回结构化字段和任务正文合并后的清单、待确认要求、章节、缺页及图表。对照原任务确认一遍，用 [问题清单与核验](references/questions.md) 登记需要手动拆解的要求。资源映射特殊时通过 `index --material CASE_RELATIVE_PATH` 补齐实际原件。
+- 用 `locate` 找关键字， `read --section 实际节ID --cursor 实际游标` 逐段读，或按 [证据导航](references/navigation.md) 导出完整节。用 `anchor --work "$W" --id 实际证据ID --context 1` 回读至少一条用于答复的科学主张，比较结论与上下文。正式发布的 `E…` ID 在底稿生成后可定位。
+- PDF 自动尝试有任务价值的扫描页，原生文本够用时直接读取。检查数值四周的表头、组名、单位和表注，确实有疑问才用 `visual --document 实际材料ID --page 物理页 --overlay`。坐标可靠的表格可直接通过单元格 ID 核对。OCR 和复杂网格的边界见 [PDF 与证据导航](references/navigation.md)。
 
 ## 一次读证据，派生多个视图
 
@@ -32,4 +30,4 @@ python3 "$S/scripts/notes_flow.py" write --case "$C" --work "$W" --out "$O"
 python3 "$S/scripts/notes_flow.py" check --case "$C" --work "$W" --out "$O"
 ```
 
-对严格案例用 `fields.json` 投影必填字段，指定附件从工作区交付。打开实际 JSON 和读者附件，逐题检查内容；再逐条回读原件，检查方向、否定、条件、显著性和证据的覆盖范围。记录判断及来源到 `review.json` 后运行 `write --complete`，再执行 `check`。找不到数据时说明实际查过的材料、缺口和可接管位置，并保留阶段结果。接近时限优先复核已回答的主问题并落盘。
+常见严格契约字段自动投影，专属字段用 `fields.json`。打开实际 JSON 和读者附件，逐题逐子项检查，再回原文核对方向、否定、条件、显著性和证据。原文未报告时登记查过的块、范围及原因，并在 `review.json` 确认。待答或仅覆盖一部分时保留阶段结果。完成复核后运行 `write --complete` 和 `check`。工作区的 `knowledge.tsv` 与正文使用同一知识点及证据 ID。

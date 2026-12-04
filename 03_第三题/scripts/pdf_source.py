@@ -6,6 +6,7 @@ import subprocess
 from xml.etree import ElementTree as ET
 
 from paper_sources import piece, table_text
+from pdf_tables import collect_tables
 
 
 CAPTION = re.compile(r"^(Fig(?:ure)?\.?|Table|图|表)\s*(\d+[A-Za-z]?)(?=\s|[.:：—–]|$)", re.I)
@@ -64,7 +65,9 @@ def heading_and_caption(record, bookmarks, typical_size):
     rows = record["text"].splitlines()
     first = rows[0].strip()
     caption = CAPTION.match(first)
-    if caption and (len(first) == caption.end() or first[caption.end():].lstrip().startswith((".", ":", "：", "—", "–"))):
+    tail = first[caption.end():].lstrip() if caption else ""
+    if caption and (not tail or tail.startswith((".", ":", "：", "—", "–"))
+                    or re.match(r"^\(?cont(?:inued)?\b", tail, re.I)):
         label = ("Table " if caption[1].casefold() in {"table", "表"} else "Figure ") + caption[2]
         record.update(kind="caption", label=label)
         return
@@ -138,8 +141,10 @@ def pymupdf(path, warnings):
         for n in range(doc.page_count):
             try:
                 page = doc[n]
+                images = page.get_image_info()
                 meta = {"width": page.rect.width, "height": page.rect.height, "rotation": page.rotation,
-                        "pdf_label": page.get_label() or None, "images": len(page.get_image_info())}
+                        "pdf_label": page.get_label() or None, "images": len(images),
+                        "image_regions": [list(fitz.Rect(im["bbox"]) * page.rotation_matrix) for im in images]}
                 blocks = []
                 raw = page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)
                 for index, block in enumerate(raw["blocks"], 1):
@@ -148,27 +153,15 @@ def pymupdf(path, warnings):
                         if not text.strip():
                             continue
                         first = rows[0]["spans"]
-                        rect = fitz.Rect(rows[0]["bbox"])
-                        for line in rows[1:]:
+                        meaningful = [line for line in rows if any(s["text"].strip() for s in line["spans"])]
+                        rect = fitz.Rect(meaningful[0]["bbox"])
+                        for line in meaningful[1:]:
                             rect |= fitz.Rect(line["bbox"])
                         rect *= page.rotation_matrix
                         blocks.append(piece(text, bbox=list(rect), raw_order=index,
                                             first_size=max((s["size"] for s in first), default=0),
                                             first_bold=any(s["flags"] & 16 for s in first)))
-                if hasattr(page, "find_tables") and page.rotation == 0 and len(page.get_drawings()) >= 3:
-                    try:
-                        from contextlib import redirect_stdout
-                        from io import StringIO
-                        with redirect_stdout(StringIO()):
-                            tables = page.find_tables().tables
-                        for table in tables:
-                            rows = [[v or "" for v in row] for row in table.extract()]
-                            if len(rows) > 1:
-                                complex_cells = any(cell is None for row in table.rows for cell in row.cells)
-                                blocks.append(piece(table_text(rows), kind="table", bbox=list(table.bbox), rows=rows,
-                                                    cells_review=complex_cells or table.header.external))
-                    except (ValueError, RuntimeError, TypeError, AttributeError) as exc:
-                        warnings.append({"kind": "table_review", "pdf_page": n + 1, "detail": str(exc)})
+                blocks.extend(collect_tables(page, warnings, n + 1))
                 pages.append((meta, blocks))
             except (RuntimeError, ValueError, IndexError) as exc:
                 pages.append(({"error": str(exc)}, []))
@@ -181,19 +174,35 @@ def table_links(records):
     tables = [b for b in records if b.get("kind") == "table" and b.get("rows")]
     captions = [b for b in records if b.get("label", "").startswith("Table ")]
     for table in tables:
+        prior_label = table.get("label")
         candidates = [c for c in captions if c["pdf_page"] == table["pdf_page"] and
-                      c.get("bbox") and abs(c["bbox"][3] - table["bbox"][1]) < 60 and
+                      (not prior_label or c["label"] == prior_label) and c.get("bbox") and
+                      min(abs(c["bbox"][3] - table["bbox"][1]), abs(c["bbox"][1] - table["bbox"][3])) < 60 and
                       min(c["bbox"][2], table["bbox"][2]) - max(c["bbox"][0], table["bbox"][0]) > 5]
         if len(candidates) != 1:
             continue
         cap = candidates[0]
         table["label"] = cap["label"]
+        table.setdefault("caption", cap["text"])
         prior = previous.get(cap["label"])
-        if (prior and table["pdf_page"] == prior["pdf_page"] + 1 and
-                re.search(r"cont(?:inued)?\b|续", cap["text"], re.I) and
-                table["rows"][0] == prior["rows"][0] and not table["cells_review"] and not prior["cells_review"] and
-                abs(table["bbox"][0] - prior["bbox"][0]) < 12 and abs(table["bbox"][2] - prior["bbox"][2]) < 12):
-            table["continuation_page"] = prior["pdf_page"]
+        if prior and table["pdf_page"] == prior["pdf_page"] + 1 and re.search(r"cont(?:inued)?\b|续", cap["text"], re.I):
+            if (table["rows"][0] == prior["rows"][0] and not table["cells_review"] and not prior["cells_review"] and
+                    abs(table["bbox"][0] - prior["bbox"][0]) < 12 and abs(table["bbox"][2] - prior["bbox"][2]) < 12):
+                table["continuation_page"] = prior["pdf_page"]
+                table["continuation"] = {"type": "rows", "previous_page": prior["pdf_page"], "label": cap["label"]}
+            else:
+                old_cells, new_cells = prior.get("semantic_cells", []), table.get("semantic_cells", [])
+                old_rows, new_rows = {c["row"] for c in old_cells}, {c["row"] for c in new_cells}
+                old_groups = {c["group"] for c in old_cells if c.get("group") and c.get("sample_n")}
+                new_groups = {c["group"] for c in new_cells if c.get("group") and c.get("sample_n")}
+                if (old_groups and new_groups and not old_groups & new_groups and
+                        len(old_rows & new_rows) >= 3 and len(old_rows & new_rows) / len(old_rows | new_rows) >= .65):
+                    table["continuation"] = {"type": "columns", "previous_page": prior["pdf_page"],
+                                             "label": cap["label"], "shared_rows": sorted(old_rows & new_rows),
+                                             "groups": sorted(new_groups)}
+                else:
+                    table["continuation"] = {"type": "review", "previous_page": prior["pdf_page"],
+                                             "label": cap["label"], "reason": "column/group signature or alignment changed"}
         previous[cap["label"]] = table
 
 

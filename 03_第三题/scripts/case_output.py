@@ -102,8 +102,10 @@ def bound_views(idx, ledger, inline):
                 note["sources"] = [sources[key] for key in note["sources"]]
                 by_claim[note["id"]]["sources"] = note["sources"]
     if inline:
-        for item in [*views["answers"], *views["knowledge_points"]]:
-            item["sources"] = [sources[key] for key in item["sources"]]
+        for item in [*views["answers"], *views["knowledge_points"], *views["limitations"],
+                     *views["paper_card"]["standard_fields"].values()]:
+            if "sources" in item:
+                item["sources"] = [sources[key] for key in item["sources"]]
     return views, by_claim
 
 
@@ -169,22 +171,27 @@ def contradicts_completion(status):
 def check_bindings(result, views, claims):
     """Verify recognized claim references and source records after manual projection."""
     catalog = {s["id"]: s for s in views["sources"]}
-    source_field = result.get("sources")
-    if isinstance(source_field, dict):
-        records = [dict(v, id=k) for k, v in source_field.items() if isinstance(v, dict)]
-    else:
-        records = source_field if isinstance(source_field, list) else []
     published = {}
-    for src in records:
-        if isinstance(src, dict) and isinstance(src.get("id"), str):
-            key = src["id"]
-            if key in published:
-                raise ValueError("duplicate source " + key)
-            if re.fullmatch(r"E\d+", key) and key not in catalog:
-                raise ValueError("source absent from ledger: " + key)
-            published[key] = src
-    for name in ("section_notes", "paper_card", "sources", "uncertainty"):
-        if name in result and views[name] and not result[name]:
+    for field in ("sources", "evidence"):
+        source_field = result.get(field)
+        if isinstance(source_field, dict):
+            records = [dict(v, id=k) for k, v in source_field.items() if isinstance(v, dict)]
+        else:
+            records = source_field if isinstance(source_field, list) else []
+        seen = set()
+        for src in records:
+            if isinstance(src, dict) and isinstance(src.get("id"), str):
+                key = src["id"]
+                if key in seen or (key in published and published[key] != src):
+                    raise ValueError("duplicate or conflicting source " + key)
+                if re.fullmatch(r"E\d+", key) and key not in catalog:
+                    raise ValueError("source absent from ledger: " + key)
+                published[key] = src
+                seen.add(key)
+    recognized = {"card": "paper_card", "sections": "section_notes", "concepts": "knowledge_points",
+                  "evidence": "sources", **{field: field for field in ("section_notes", "paper_card", "sources", "uncertainty")}}
+    for name, canonical in recognized.items():
+        if name in result and views[canonical] and not result[name]:
             raise ValueError("empty " + name + " would discard ledger evidence or boundaries")
     for key, src in published.items():
         if key in catalog:
@@ -198,7 +205,7 @@ def check_bindings(result, views, claims):
                 visit(item)
         if not isinstance(obj, dict):
             return
-        cid = obj.get("claim")
+        cid = obj.get("claim") if not str(obj.get("id", "")).startswith("K-") else None
         if cid is None and "text" in obj and "section" in obj:
             cid = obj.get("id")
         if isinstance(cid, str) and ("sources" in obj or "text" in obj):

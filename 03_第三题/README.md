@@ -1,6 +1,6 @@
-# Paper Trail Notes v3.0
+# Paper Trail Notes v3.2
 
-给研究者交付按原文章节排列的笔记、可检索的论文卡和材料问答。每条主要事实写在一份底稿里，报告可回查页码、段落、表格行列和实际短引。
+给研究者交付按原文章节排列的笔记、可检索的论文卡和材料问答。独立问题清单先于阅读底稿建立。每条主要事实写入一份共享底稿，再生成 JSON、Markdown 和带证据 ID 的知识点 TSV。
 
 - [Skill 入口](SKILL.md) 适用于 Harbor 和本地 Agent。
 - [完整自拟示例](examples/walkthrough.md) 演示从解析前检查点到经复核的 JSON 与 Markdown。
@@ -15,4 +15,14 @@ python3 examples/run_demo.py
 
 需要对真实案例执行时，从 `scripts/notes_flow.py init` 开始。核心使用 Python 标准库。若环境提供 PyMuPDF、Poppler、Tesseract 或 jsonschema，可使用它们处理对应格式或契约。已有的 `source_index.py`、`note_audit.py`、`case_output.py` 和 `pdf_locate.py` 保留旧版命令入口。
 
-PDF 表格布局、OCR 和科学语义需要对照原件。真实案例附件及格式由任务决定。示例原件为自拟材料，随 Skill 提供。本版复用同仓库 v2.0 候选的底稿校验和原子写入逻辑，增加章节、证据、阶段检查点和验收入口。接口细节参考 [PyMuPDF Page API](https://pymupdf.readthedocs.io/en/latest/page.html)、[Python XML 安全](https://docs.python.org/3/library/xml.html#xml-security) 与 [JSON Schema 对象](https://json-schema.org/understanding-json-schema/reference/object)。
+换成实际路径后可按需运行下列命令。节、页与证据 ID 从 `index --brief`、索引或实际答复获取。
+
+```sh
+python3 scripts/notes_flow.py index --case "$C" --work "$W" --brief
+python3 scripts/notes_flow.py anchor --work "$W" --id "$EVIDENCE_ID" --context 1
+python3 scripts/notes_flow.py export-reading --work "$W" --section "$SECTION_ID" --out "$W/section.md"
+python3 scripts/notes_flow.py terms --work "$W" --limit 20
+python3 scripts/notes_flow.py visual --work "$W" --document "$DOC_ID" --page "$PAGE" --overlay
+```
+
+见 [证据导航与 PDF](references/navigation.md) 和 [运行与契约](references/runtime.md)。OCR 可调用已安装的 Tesseract，或使用 PyMuPDF 的内置引擎与本地训练数据。PDF 表格布局、OCR 和科学语义均须按需回到原件。依赖资料见 [PyMuPDF Page API](https://pymupdf.readthedocs.io/en/latest/page.html)、[Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html) 与 [JSON Schema](https://json-schema.org/understanding-json-schema/reference/object)。

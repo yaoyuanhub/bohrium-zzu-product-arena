@@ -4,16 +4,19 @@ import hashlib
 import json
 import re
 import subprocess
+import time
 from xml.parsers.expat import ExpatError
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from paper_sources import structured
+from page_ocr import apply_ocr
 from pdf_source import read_pdf
 from source_index import norm
 
 
-INDEX_VERSION = 3
+INDEX_VERSION = 4
+INTERNAL_BLOCK_FIELDS = {"rows", "coordinate_rows", "grid_cells", "semantic_cells", "words"}
 
 
 def sha256(path):
@@ -27,8 +30,9 @@ def sha256(path):
         return None
 
 
-def make_index(paths):
+def make_index(paths, ocr_config=None):
     index = {"version": INDEX_VERSION, "documents": [], "sections": [], "blocks": []}
+    budget = {"deadline": None, "spent": 0}
     for number, path in enumerate(paths, 1):
         document = {"id": "D%d" % number, "file": path.name, "path": str(path), "warnings": []}
         index["documents"].append(document)
@@ -39,6 +43,10 @@ def make_index(paths):
             if path.suffix.lower() == ".pdf":
                 raw, mode, slots, bookmarks = read_pdf(path, document["warnings"])
                 document.update(pages=slots, bookmarks=bookmarks)
+                if ocr_config:
+                    if budget["deadline"] is None:
+                        budget["deadline"] = time.monotonic() + ocr_config["total_seconds"]
+                    raw = apply_ocr(path, document, raw, ocr_config, budget)
             else:
                 raw, mode = structured(path)
         except (OSError, ValueError, ParseError, ExpatError, BadZipFile, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
@@ -47,7 +55,13 @@ def make_index(paths):
             continue
         document["mode"] = mode
         add_sections(index, document, raw)
-    payload = json.dumps(index, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    index["ocr_config"] = ocr_config
+    # Timings are receipts, not part of physical source or index identity.
+    stable = json.loads(json.dumps(index, ensure_ascii=False))
+    for doc in stable["documents"]:
+        for slot in doc.get("pages", []):
+            slot.get("ocr", {}).pop("elapsed_seconds", None)
+    payload = json.dumps(stable, sort_keys=True, ensure_ascii=False).encode("utf-8")
     index["signature"] = hashlib.sha256(payload).hexdigest()
     return index
 
@@ -72,6 +86,11 @@ def add_sections(index, document, raw):
             continue
         serial += 1
         b = dict(record, id="%s.B%04d" % (key, serial), doc=key, paragraph=serial)
+        if "pdf_page" in b:
+            b.setdefault("source_layer", "native")
+        for cell in b.get("semantic_cells", []):
+            cell.update(id="%s.R%d.C%d" % (b["id"], cell["row_number"], cell["column_number"]),
+                        pdf_page=b["pdf_page"])
         if record.get("title") and not record.get("repeated_margin"):
             level = record["level"]
             while stack and stack[-1]["level"] >= level:
@@ -118,7 +137,7 @@ def window(index, section, cursor, allowed):
     while offset < len(blocks) and allowed:
         block = blocks[offset]
         fragment = block["text"][char:char + allowed]
-        record = {k: v for k, v in block.items() if k != "rows"}
+        record = {k: v for k, v in block.items() if k not in INTERNAL_BLOCK_FIELDS}
         results.append(dict(record, text=fragment, character_offset=char))
         allowed -= len(fragment)
         char += len(fragment)
@@ -160,7 +179,7 @@ def locate(index, query, limit, section=None):
         pivot = max(0, text.casefold().find(query) - 150)
         context = [dict(id=b["id"], text=norm(b["text"])[:220]) for b in blocks[max(0, i-1):i+2]
                    if b["id"] != block["id"] and b["section_id"] == block["section_id"] and not b.get("repeated_margin")]
-        record = {k: v for k, v in block.items() if k != "rows"}
+        record = {k: v for k, v in block.items() if k not in INTERNAL_BLOCK_FIELDS}
         results.append((score, i, dict(record, text=text[pivot:pivot+800],
                        context=context, preview_is_normalized=True)))
     results.sort(key=lambda item: (-item[0], item[1]))

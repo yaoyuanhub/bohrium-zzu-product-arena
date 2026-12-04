@@ -1,11 +1,14 @@
 """Run a case from its first checkpoint through source reading and final audit."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
 import sys
+import subprocess
 import tempfile
+import time
 
 from case_input import identity, load_case, within
 from case_output import (atomic_text, bound_views, check_bindings, contract_fields,
@@ -13,13 +16,18 @@ from case_output import (atomic_text, bound_views, check_bindings, contract_fiel
                          output_lock, publish, schema_contract)
 from note_audit import check_contract, check_ledger, render
 from pdf_source import run_tool
+from projection import aliases_for, audit_fields, bindings_view, project_defaults
+from question_inventory import build_inventory, projection_issues, question_issues
+from page_ocr import recognize, settings as ocr_settings
+from reader_tools import brief, export, lookup, overlay, terms
 from reading_index import INDEX_VERSION, locate, make_index, reading_view, sha256, window
 from review_evidence import prepare
 from source_index import read_json, write_json
+from study_views import alias_warnings, card_issues, knowledge_tsv
 
 
 GAPS_BLOCKING = {"missing", "unreadable", "conflict", "pending", "in_progress", "failed", "insufficient"}
-CASE_COMMANDS = {"init", "index", "write", "check"}
+CASE_COMMANDS = {"init", "index", "questions", "write", "check"}
 
 
 def load_optional(path, default):
@@ -31,12 +39,14 @@ def case_paths(args):
     extras = getattr(args, "material", None) or saved.get("explicit_materials", [])
     case, task, materials = load_case(args.case, extras)
     info = dict(identity(args.case, task), case_id=case["case_id"], explicit_materials=extras)
-    if saved and any(saved.get(k) != value for k, value in info.items() if k != "explicit_materials"):
-        raise ValueError("case or task changed since init; use a fresh work/output pair")
+    changed = {k for k, value in info.items() if saved and saved.get(k) != value} - {"explicit_materials"}
+    refresh = args.command == "questions" and args.refresh
+    if changed and not (refresh and changed == {"task_sha256"}):
+        raise ValueError("case or task changed since init; use questions --refresh for a task-only revision or a fresh work/output pair")
     return case, task, materials, info
 
 
-def local_files(output, work, case):
+def local_files(output, work, case, generated):
     """Resolve case-declared deliverables and explicitly mapped task attachments."""
     declaration = case.get("output_files", case.get("deliverables"))
     manifest = load_optional(work / "attachments.json", {})
@@ -59,6 +69,9 @@ def local_files(output, work, case):
             raise ValueError("undeclared attachments: " + ", ".join(sorted(set(manifest) - wanted)))
     artifacts, missing = {}, []
     for name in sorted(wanted - {"result.json", "notes.md"}):
+        if name in generated and name not in manifest:
+            artifacts[name] = generated[name]
+            continue
         if not re.fullmatch(r"[^/\\:<>|?*\x00-\x1f]+\.[A-Za-z0-9]+", name) or name.startswith("."):
             raise ValueError("artifact must be a safe output-root filename: " + name)
         stage = within(work, manifest.get(name, "attachments/" + name))
@@ -101,7 +114,7 @@ def verify_fresh(index, paths):
         raise ValueError("materials or index format changed; rerun index and recheck affected evidence")
 
 
-def resolve_inputs(args, paths):
+def resolve_inputs(args, paths, inventory):
     index = read_json(args.work / "index.json")
     verify_fresh(index, paths)
     ledger = read_json(args.work / "ledger.json")
@@ -109,6 +122,10 @@ def resolve_inputs(args, paths):
     if binding != index["signature"]:
         raise ValueError("ledger.index_signature must match the current index after rechecking anchors")
     ledger, fixes, errors, review = prepare(index, ledger)
+    ledger["reading_scope"] = inventory["scope"]
+    for answer in ledger.get("answers", []):
+        answer["claims"] = list(dict.fromkeys([*answer.get("claims", []),
+                            *(cid for part in answer.get("parts", []) for cid in part.get("claims", []))]))
     errors.extend(section_checks(index, ledger))
     audit = check_ledger(index, ledger)
     audit["repairs"] = fixes
@@ -127,7 +144,7 @@ def all_material_limits(index):
                 yield pos, "%s %s (%s)" % (doc["file"], kind, pos)
 
 
-def review_issues(review, info, index, ledger, ledger_hash, skipped):
+def review_issues(review, info, index, ledger, ledger_hash, skipped, inventory):
     issues = []
     if any(review.get(k) != value for k, value in {
             "task_sha256": info["task_sha256"], "index_signature": index["signature"],
@@ -135,22 +152,13 @@ def review_issues(review, info, index, ledger, ledger_hash, skipped):
         issues.append("review.json must bind the actual task, index and ledger SHA-256")
     if not info["task_sha256"]:
         issues.append("reader task is missing")
-    answers = {a.get("id"): a for a in ledger.get("answers", [])}
-    decisions = review.get("questions", {})
-    if (not decisions or None in answers or len(answers) != len(ledger.get("answers", []))
-            or set(decisions) != set(answers)):
-        issues.append("review must enumerate every actual task question and its ledger answer ID")
-    for key, answer in answers.items():
-        decision = decisions.get(key, {})
-        if (answer.get("status", "answered") != "answered" or not decision.get("location")
-                or not decision.get("reason") or decision.get("decision") != "verified"):
-            issues.append("reader question incomplete or not reread: " + str(key))
+    issues.extend(question_issues(inventory, index, ledger, review))
     checked = review.get("claims", {})
     for claim in ledger["claims"]:
         decision = checked.get(claim["id"], {})
         if decision.get("decision") != "verified" or not decision.get("reason"):
             issues.append("claim not semantically verified: " + claim["id"])
-    if not ledger["claims"]:
+    if not ledger["claims"] and not all(a.get("status") == "insufficient" for a in ledger.get("answers", [])):
         issues.append("no evidence-backed claims")
     for gap in ledger.get("gaps", []):
         if gap["state"] in GAPS_BLOCKING:
@@ -164,7 +172,10 @@ def review_issues(review, info, index, ledger, ledger_hash, skipped):
 
 def empty_core(fields, contract, wanted, allowed):
     non_core = {"status", "case_id", "changes", "sources", "uncertainty", "gaps", "warnings",
-                "knowledge_points", "term_index", "errors", "conflicts", "limitations"}
+                "knowledge_points", "concepts", "evidence", "term_index", "errors", "conflicts", "limitations",
+                "uncertainties", "open_issues", "unresolved_items", "change_log", "changelog", "revision_log",
+                "study_limitations", "limitations_and_scope", "key_concepts", "knowledge_items", "source_refs",
+                "citations", "references_used", "run_status", "completion_status", "state"}
     def meaningful(value):
         if isinstance(value, str):
             return bool(value.strip())
@@ -199,14 +210,16 @@ def empty_core(fields, contract, wanted, allowed):
         yield from walk(root.get(key) if isinstance(root, dict) else None, fields[key], key)
 
 
-def project(args, case, info, index=None, ledger=None, audit=None, stage="partial"):
+def project(args, case, info, inventory, index=None, ledger=None, audit=None, stage="partial"):
     out, work = args.out, args.work
     checkpoint = index is None
     complete = stage == "complete"
     contract = case["output_contract"]
     wanted = contract_fields(contract) | {"case_id"}
     cid = case["case_id"]
-    views, claims = ({}, {}) if checkpoint else bound_views(index, ledger, inline="sources" not in wanted)
+    if not checkpoint:
+        ledger = dict(ledger, _reviewed=complete)
+    views, claims = ({}, {}) if checkpoint else bound_views(index, ledger, inline=not aliases_for(wanted, "sources"))
     limits = [] if checkpoint else list(all_material_limits(index))
     message = "尚未读取材料。" if checkpoint else ("已登记并投影 %d 条主张。" % len(claims))
     if not checkpoint and audit["repairs"]:
@@ -225,8 +238,9 @@ def project(args, case, info, index=None, ledger=None, audit=None, stage="partia
                     status="success" if complete else "partial")
     # Earlier checkpoints can use genuinely unknown placeholders only.
     if checkpoint:
-        defaults.update(paper_card={}, section_notes=[], sources=[], answers=[], knowledge_points=[])
-    fields = {key: defaults[key] for key in sorted(wanted) if key in defaults}
+        defaults.update(paper_card={}, section_notes=[], sources=[], answers=[], knowledge_points=[],
+                        citation_metadata={}, limitations=[])
+    fields = project_defaults(defaults, contract, wanted, complete, checkpoint)
     extra = load_optional(work / ("checkpoint-fields.json" if checkpoint else "fields.json"), {})
     if not isinstance(extra, dict):
         raise ValueError("field mapping must be a JSON object")
@@ -235,21 +249,43 @@ def project(args, case, info, index=None, ledger=None, audit=None, stage="partia
     fields.update(expand(extra, claims))
     checks = check_contract(case, fields)
     errors = checks["errors"]
-    if not complete and "status" in fields and not is_partial(fields["status"]):
-        errors.append("stage status must describe partial work")
-    if complete and contradicts_completion(fields.get("status")):
-        errors.append("final status conflicts with completion")
+    for key in aliases_for(fields, "status"):
+        if not complete and not is_partial(fields[key]):
+            errors.append("result." + key + ": stage status must describe partial work")
+        if complete and contradicts_completion(fields[key]):
+            errors.append("result." + key + ": final status conflicts with completion")
+    binding_fields = bindings_view(fields)
     if not checkpoint and not audit["errors"]:
-        check_bindings(fields, views, claims)
+        try:
+            check_bindings(binding_fields, views, claims)
+        except ValueError as exc:
+            errors.append(str(exc))
     if audit:
         errors.extend(audit["errors"])
-    include_notes, attachments, missing = local_files(out, work, case)
+    raw_knowledge = [] if checkpoint else [dict(item, sources=[s["id"] if isinstance(s, dict) else s for s in item["sources"]])
+                                            for item in views["knowledge_points"]]
     ledger_hash = sha256(work / "ledger.json") if not checkpoint else None
+    generated = {} if checkpoint else {
+        "knowledge.tsv": knowledge_tsv(raw_knowledge, complete).encode("utf-8"),
+        "evidence-catalog.json": (json.dumps({"index_signature": index["signature"], "ledger_sha256": ledger_hash,
+                                             "stage": stage, "sources": views["sources"]},
+                                            ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+    }
+    include_notes, attachments, missing = local_files(out, work, case, generated)
     if complete:
         acceptance = load_optional(work / "review.json", {})
-        errors.extend(review_issues(acceptance, info, index, ledger, ledger_hash, limits))
+        errors.extend(review_issues(acceptance, info, index, ledger, ledger_hash, limits, inventory))
+        errors.extend(projection_issues(binding_fields, inventory, ledger, acceptance, views))
+        errors.extend(card_issues(ledger, views, index))
         errors.extend(empty_core(fields, contract, wanted, acceptance.get("accepted_empty", {})))
         errors.extend("required attachment missing: " + name for name in missing)
+        delivered = {"result.json", *attachments}
+        if include_notes:
+            delivered.add("notes.md")
+        for requirement in inventory.get("delivery_constraints", []):
+            for name in requirement["files"]:
+                if name not in delivered and name not in missing:
+                    errors.append(requirement["location"] + ": requested deliverable absent from projection: " + name)
     notes = render(index, ledger) if not checkpoint and not (audit and audit["errors"]) else "# 阅读检查点\n\n" + message + "\n"
     notes = notes.rstrip() + "\n\n**运行状态** " + stage + "\n"
     if not complete and not checkpoint:
@@ -257,27 +293,47 @@ def project(args, case, info, index=None, ledger=None, audit=None, stage="partia
     metadata = {"case_sha256": info["case_sha256"], "task_sha256": info["task_sha256"],
                 "index_signature": index["signature"] if index else None, "ledger_sha256": ledger_hash,
                 "mapping_sha256": sha256(work / ("checkpoint-fields.json" if checkpoint else "fields.json")),
+                "inventory_sha256": sha256(work / "questions.json"),
+                "knowledge_sha256": digest(generated["knowledge.tsv"]) if generated else None,
                 "review_sha256": sha256(work / "review.json") if complete else None}
-    return fields, notes if include_notes else None, attachments, errors, checks["review"], metadata
+    return fields, notes if include_notes else None, attachments, errors, checks["review"] + alias_warnings(raw_knowledge), metadata, generated
 
 
-def write_result(args, case, info, transaction, index=None, ledger=None, audit=None):
+def last_valid(args, transaction):
+    receipt = load_optional(transaction / "published.json", {})
+    hashes = receipt.get("after", {})
+    if receipt.get("committed") and all(current(args.out / name) == hash_ for name, hash_ in hashes.items()):
+        return {"stage": receipt["stage"], "files": hashes, "result": str(args.out / "result.json")}
+    return None
+
+
+def write_result(args, case, info, inventory, transaction, index=None, ledger=None, audit=None):
     stage = "complete" if getattr(args, "complete", False) else "partial"
-    fields, notes, artifacts, errors, review, meta = project(args, case, info, index, ledger, audit, stage)
+    try:
+        fields, notes, artifacts, errors, review, meta, generated = project(args, case, info, inventory, index, ledger, audit, stage)
+    except (KeyError, TypeError, ValueError) as exc:
+        fields, errors = {}, ["projection failed: " + str(exc)]
+    contract = case["output_contract"]
+    accepted = load_optional(args.work / "review.json", {}).get("accepted_empty", {}) if stage == "complete" else {}
+    write_json(args.work / "projection-audit.json",
+               audit_fields(contract, contract_fields(contract) | {"case_id"}, fields, stage == "complete", accepted, errors))
     if errors:
         draft = {"case_id": case["case_id"], "stage": "partial", "published": False, "errors": errors,
-                 "candidate": fields, "resume": "Resolve field mapping or audit, then rerun write"}
+                 "candidate": fields, "last_valid": last_valid(args, transaction),
+                 "resume": "Resolve field mapping or audit, then rerun write"}
         write_json(args.work / "partial.json", draft)
         if index:
             raise ValueError("candidate held in work/partial.json: " + " | ".join(errors))
         return draft
     claims = [c["id"] for c in ledger["claims"]] if ledger else []
     publish(args.out, transaction, case["case_id"], fields, notes, stage, claims, artifacts, meta)
+    for name, value in generated.items():
+        atomic_text(args.work / name, value.decode("utf-8"))
     return {"stage": stage, "claims": len(claims), "published": True,
             "result": str(args.out / "result.json"), "review": (audit or {}).get("review", []) + review}
 
 
-def check_result(args, case, info, transaction, paths):
+def check_result(args, case, info, inventory, transaction, paths):
     receipt = read_json(transaction / "published.json")
     if not receipt.get("committed"):
         raise ValueError("publication interrupted; retry the same write before checking")
@@ -290,16 +346,46 @@ def check_result(args, case, info, transaction, paths):
     report = check_contract(case, result)
     if report["errors"]:
         raise ValueError(" | ".join(report["errors"]))
+    if (receipt["context"]["task_sha256"] != info["task_sha256"] or
+            receipt["context"].get("inventory_sha256") != sha256(args.work / "questions.json")):
+        raise ValueError("last valid publication belongs to an earlier task inventory; rerun write")
     if receipt["context"]["index_signature"]:
-        index, ledger, audit = resolve_inputs(args, paths)
-        fields, notes, artifacts, errors, _, meta = project(args, case, info, index, ledger, audit, receipt["stage"])
+        index, ledger, audit = resolve_inputs(args, paths, inventory)
+        fields, notes, artifacts, errors, _, meta, generated = project(args, case, info, inventory, index, ledger, audit, receipt["stage"])
         if errors or fields != result or meta != receipt["context"]:
             raise ValueError("output differs from the current validated projection: " + " | ".join(errors))
         if notes is not None and digest(notes.encode("utf-8")) != receipt["after"].get("notes.md"):
             raise ValueError("notes.md differs from the current ledger")
         if any(digest(data) != receipt["after"].get(name) for name, data in artifacts.items()):
             raise ValueError("staged attachments differ from the published files")
+        if any(digest(data) != current(args.work / name) for name, data in generated.items()):
+            raise ValueError("working knowledge view differs from the published edition")
     return {"stage": receipt["stage"], "case_id": case["case_id"], "files": receipt["after"]}
+
+
+def get_inventory(args, case, task, info):
+    path = args.work / "questions.json"
+    refresh = args.command == "questions" and args.refresh
+    with output_lock(args.work / "questions.lock"):
+        last = load_optional(path, {})
+        supplements = load_optional(args.work / "question-splits.json", {})
+        inventory = build_inventory(case, task, info, last, supplements)
+        if sha256(task) != info["task_sha256"] or sha256(args.case) != info["case_sha256"]:
+            raise ValueError("case or task changed during question inventory; retry")
+        if (args.command == "init" and not last) or refresh:
+            write_json(path, inventory)
+        elif not last:
+            raise ValueError("run init to freeze the reader question inventory")
+        elif last != inventory:
+            raise ValueError("reader question inventory changed; review the source and run questions --refresh")
+        if refresh:
+            prior = {q["id"]: q["sha256"] for q in last.get("questions", [])}
+            now = {q["id"]: q["sha256"] for q in inventory["questions"]}
+            write_json(args.work / "question-revision.json",
+                       {"changed": sorted(key for key in now.keys() | prior.keys() if now.get(key) != prior.get(key)),
+                        "reused": sorted(key for key in now.keys() & prior.keys() if now[key] == prior[key])})
+            write_json(args.work / "case-state.json", info)
+        return inventory
 
 
 def run(args):
@@ -307,6 +393,14 @@ def run(args):
     args.work = work
     if args.command not in CASE_COMMANDS:
         index = read_json(work / "index.json")
+        if args.command == "anchor":
+            return lookup(index, work, args.id, min(5, args.context), args.revision, args.draft)
+        if args.command == "export-reading":
+            return export(index, work, args.out, args.section, args.after, args.max_blocks)
+        if args.command == "terms":
+            return terms(index, args.limit)
+        if args.command == "brief":
+            return brief(index, read_json(work / "questions.json"))
         if args.command == "outline":
             return {"signature": index["signature"], "documents": index["documents"], "sections": index["sections"]}
         if args.command == "read":
@@ -319,23 +413,36 @@ def run(args):
         path = Path(document["path"])
         if sha256(path) != document["sha256"]:
             raise ValueError("source changed since indexing")
-        return visual_page(document, path, args)
+        return visual_page(document, path, args, index)
     work.mkdir(parents=True, exist_ok=True)
     case, task, paths, info = case_paths(args)
+    inventory = get_inventory(args, case, task, info)
+    if args.command == "questions":
+        return inventory
     if args.command == "index":
         if not (work / "case-state.json").exists():
             raise ValueError("run init before indexing")
         if not paths:
             raise ValueError("no mapped files; pass --material CASE_RELATIVE_FILE for each original")
+        config = ocr_settings(args, inventory)
+        if any(int(d[1:]) > len(paths) for d, n in config["selected"]):
+            raise ValueError("specified OCR document is absent from the material list")
         with output_lock(work / "index.lock"):
             expected = [(p, sha256(p)) for p in paths]
-            index = make_index(paths)
+            cached = load_optional(work / "index.json", {})
+            recorded = [(Path(d["path"]), d.get("sha256")) for d in cached.get("documents", [])]
+            reuse = (not args.refresh_index and cached.get("version") == INDEX_VERSION and
+                     cached.get("ocr_config") == config and recorded == expected)
+            index = cached if reuse else make_index(paths, config)
             if expected != [(p, sha256(p)) for p in paths]:
                 raise ValueError("materials changed while indexing; retry")
-            write_json(work / "index.json", index)
-            atomic_text(work / "reading.txt", reading_view(index))
+            if not reuse:
+                write_json(work / "index.json", index)
+            if not reuse or not (work / "reading.txt").is_file():
+                atomic_text(work / "reading.txt", reading_view(index))
             write_json(work / "case-state.json", info)
-        return {"signature": index["signature"], "documents": index["documents"], "task": str(task)}
+        result = brief(index, inventory) if args.brief else {"signature": index["signature"], "documents": index["documents"]}
+        return dict(result, task=str(task), reused_index=reuse)
     args.out = args.out.resolve()
     if args.out == work or args.out in work.parents or work in args.out.parents:
         raise ValueError("use separate work and output directory trees")
@@ -350,37 +457,88 @@ def run(args):
             if (transaction / "published.json").exists():
                 receipt = read_json(transaction / "published.json")
                 if receipt.get("committed") or receipt.get("context", {}).get("index_signature"):
-                    return check_result(args, case, info, transaction, paths)
-            return write_result(args, case, info, transaction)
+                    return check_result(args, case, info, inventory, transaction, paths)
+            return write_result(args, case, info, inventory, transaction)
         with output_lock(work / "index.lock"):
             if args.command == "check":
-                return check_result(args, case, info, transaction, paths)
-            index, ledger, audit = resolve_inputs(args, paths)
+                return check_result(args, case, info, inventory, transaction, paths)
+            index, ledger, audit = resolve_inputs(args, paths, inventory)
             write_json(work / "audit.json", audit)
-            return write_result(args, case, info, transaction, index, ledger, audit)
+            return write_result(args, case, info, inventory, transaction, index, ledger, audit)
 
 
-def visual_page(document, path, args):
-    target = args.work / ("%s-p%04d.png" % (args.document, args.page))
+def visual_page(document, path, args, index):
+    page_meta = document["pages"][args.page - 1]
+    box = args.box
+    if box and (not all(math.isfinite(v) for v in box) or not (0 <= box[0] < box[2] <= page_meta.get("width", 0))
+                or not (0 <= box[1] < box[3] <= page_meta.get("height", 0))):
+        raise ValueError("--box must lie inside the indexed physical page in PDF points")
+    suffix = "-" + digest(str(box).encode())[:10] if box else ""
+    target = args.work / ("%s-p%04d%s.png" % (args.document, args.page, suffix))
+    native, raster_coverage = "", None
     try:
         import fitz
     except ImportError:
-        run_tool(["pdftoppm", "-f", str(args.page), "-l", str(args.page), "-r", "180", "-singlefile",
+        crop = []
+        if box:
+            pixels = [round(value * 2.5) for value in box]
+            crop = ["-x", str(pixels[0]), "-y", str(pixels[1]), "-W", str(pixels[2] - pixels[0]),
+                    "-H", str(pixels[3] - pixels[1])]
+        run_tool(["pdftoppm", "-f", str(args.page), "-l", str(args.page), "-r", "180", *crop, "-singlefile",
                   "-png", str(path), str(target.with_suffix(""))], timeout=45)
         backend = "pdftoppm"
+        records = [b for b in index["blocks"] if b["doc"] == document["id"] and b.get("pdf_page") == args.page
+                   and not (b.get("repeated_margin") or b.get("page_footer"))]
+        native = "\n".join(b["text"] for b in records if not box or (b.get("bbox") and
+                           all(box[i] <= b["bbox"][i] for i in (0, 1)) and all(b["bbox"][i] <= box[i] for i in (2, 3))))
     else:
         with fitz.open(path) as pdf:
             if pdf.needs_pass or not pdf.permissions & fitz.PDF_PERM_COPY:
                 raise PermissionError("PDF requires an authorized readable copy")
-            pdf[args.page - 1].get_pixmap(dpi=180).save(target)
+            page = pdf[args.page - 1]
+            target_box = fitz.Rect(box) if box else page.rect
+            source_box = target_box * page.derotation_matrix
+            native = page.get_text("text", clip=source_box)
+            raster_area = sum((source_box & fitz.Rect(image["bbox"])).get_area() for image in page.get_image_info())
+            raster_coverage = min(1, round(raster_area / source_box.get_area(), 3)) if source_box.get_area() else None
+            page.get_pixmap(dpi=180, clip=target_box).save(target)
         backend = "PyMuPDF"
     report = {"file": document["file"], "physical_page": args.page, "image": str(target),
-              "render_backend": backend, "verification": "manual"}
+              "render_backend": backend, "verification": "manual", "source_sha256": document["sha256"],
+              "region_pdf_points": box, "printed_page": page_meta.get("printed_page"),
+              "native_characters": sum(not char.isspace() for char in native), "image_area_fraction": raster_coverage}
+    if native.strip():
+        text_path = target.with_suffix(".native.txt")
+        atomic_text(text_path, native)
+        report["native_text"] = str(text_path)
     write_json(target.with_suffix(".json"), report)
     if args.ocr:
-        text = run_tool(["tesseract", str(target), "stdout", "-l", args.ocr], timeout=60).decode("utf-8")
-        atomic_text(target.with_suffix(".txt"), text)
-        report["ocr"] = {"backend": "tesseract", "language": args.ocr, "text": str(target.with_suffix(".txt"))}
+        timeout = min(args.ocr_timeout, 90)
+        ocr = {"backend": "tesseract", "language": args.ocr, "timeout_seconds": timeout, "page_limit": 1}
+        report["ocr"] = ocr
+        enough = report["native_characters"] >= 24 and (raster_coverage is None or raster_coverage < .35)
+        if enough:
+            ocr["status"] = "skipped_native_text"
+        elif args.ocr_data:
+            args.ocr_language = args.ocr
+            config = ocr_settings(args, {"questions": []})
+            region = box or [0, 0, page_meta.get("width", 0), page_meta.get("height", 0)]
+            result, rows = recognize(path, args.page, region, config, timeout)
+            ocr.update(result)
+            if rows:
+                atomic_text(target.with_suffix(".ocr.txt"), "\n".join(row["text"] for row in rows) + "\n")
+                ocr["text"] = str(target.with_suffix(".ocr.txt"))
+        else:
+            try:
+                text = run_tool(["tesseract", str(target), "stdout", "-l", args.ocr], timeout=timeout).decode("utf-8")
+                atomic_text(target.with_suffix(".ocr.txt"), text)
+                ocr.update(status="performed" if text.strip() else "empty", text=str(target.with_suffix(".ocr.txt")))
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                ocr.update(status="timeout" if isinstance(exc, subprocess.TimeoutExpired) else "unavailable_or_failed",
+                           reason=str(exc))
+        write_json(target.with_suffix(".json"), report)
+    if args.overlay:
+        report["overlay"] = overlay(index, document, args.page, report)
         write_json(target.with_suffix(".json"), report)
     return report
 
@@ -392,10 +550,36 @@ def positive(value):
     return n
 
 
+def runtime_record(args, started, code, result):
+    """Keep local wall-clock observations separate from output and model counts."""
+    path = args.work.resolve()
+    if not path.is_dir():
+        return
+    try:
+        with output_lock(path / "runtime.lock"):
+            file = path / "runtime.json"
+            record = load_optional(file, {"started_epoch": started, "commands": [], "milestones": {}})
+            elapsed = round(time.time() - record["started_epoch"], 3)
+            record["commands"].append({"command": args.command, "exit": code, "elapsed": elapsed,
+                                       "duration": round(time.time() - started, 3)})
+            if isinstance(result, dict) and result.get("published"):
+                record["milestones"].setdefault("first_legal", elapsed)
+                if result.get("claims", 0):
+                    record["milestones"].setdefault("first_substantive", elapsed)
+                if result.get("stage") == "complete":
+                    record["milestones"]["final_written"] = elapsed
+            if args.command == "check" and isinstance(result, dict) and result.get("stage") == "complete":
+                record["milestones"]["final_checked"] = elapsed
+            write_json(file, record)
+    except (OSError, ValueError):
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("init", "index", "outline", "read", "locate", "visual", "write", "check"):
+    for name in ("init", "index", "questions", "brief", "outline", "read", "locate", "anchor",
+                 "export-reading", "terms", "visual", "write", "check"):
         command = commands.add_parser(name)
         command.add_argument("--work", required=True, type=Path)
         if name in CASE_COMMANDS:
@@ -404,6 +588,18 @@ def main():
             command.add_argument("--out", required=True, type=Path)
         if name == "index":
             command.add_argument("--material", action="append")
+            command.add_argument("--brief", action="store_true")
+            command.add_argument("--refresh-index", action="store_true")
+            command.add_argument("--ocr", choices=("auto", "off", "pages"), default="auto")
+            command.add_argument("--ocr-pages", action="append")
+            command.add_argument("--ocr-engine", choices=("auto", "tesseract", "pymupdf"), default="auto")
+            command.add_argument("--ocr-language", default="eng")
+            command.add_argument("--ocr-data", type=Path)
+            command.add_argument("--ocr-max-pages", type=positive, default=3)
+            command.add_argument("--ocr-page-seconds", type=positive, default=15)
+            command.add_argument("--ocr-total-seconds", type=positive, default=45)
+        if name == "questions":
+            command.add_argument("--refresh", action="store_true")
         if name == "write":
             command.add_argument("--complete", action="store_true")
         if name == "read":
@@ -414,19 +610,38 @@ def main():
             command.add_argument("--query", required=True)
             command.add_argument("--limit", type=positive, default=8)
             command.add_argument("--section")
+        if name == "anchor":
+            command.add_argument("--id", required=True)
+            command.add_argument("--context", type=int, choices=range(6), default=1)
+            command.add_argument("--revision")
+            command.add_argument("--draft", action="store_true")
+        if name == "export-reading":
+            command.add_argument("--out", required=True, type=Path)
+            command.add_argument("--section", action="append", default=[])
+            command.add_argument("--after")
+            command.add_argument("--max-blocks", type=positive)
+        if name == "terms":
+            command.add_argument("--limit", type=positive, default=20)
         if name == "visual":
             command.add_argument("--document", required=True)
             command.add_argument("--page", required=True, type=positive)
             command.add_argument("--ocr", metavar="LANG")
+            command.add_argument("--ocr-data", type=Path)
+            command.add_argument("--ocr-timeout", type=positive, default=45)
+            command.add_argument("--box", nargs=4, type=float, metavar=("X0", "Y0", "X1", "Y1"))
+            command.add_argument("--overlay", action="store_true")
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
+    started = time.time()
     try:
         result = run(args)
     except (AttributeError, IndexError, KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        runtime_record(args, started, 1, None)
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 1
+    runtime_record(args, started, 0, result)
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
     return 0
 
