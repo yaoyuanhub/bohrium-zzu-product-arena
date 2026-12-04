@@ -33,6 +33,15 @@ SPECIAL = {"%": ("percent", Fraction(1)), "‰": ("percent", Fraction(1, 10)),
            "pp": ("percentage-points", Fraction(1)), "percentage points": ("percentage-points", Fraction(1)),
            "个百分点": ("percentage-points", Fraction(1)), "°C": ("celsius", Fraction(1))}
 UNCERTAIN_CONTEXT = re.compile(r"\b(?:fold|IQR|CI)\b|置信区间")
+RELATION_BEFORE = re.compile(r"(?:<=|>=|!=|[<>≤≥≈≠±≮≯]|"
+                             r"\b(?:(?:not\s+|no\s+)?(?:less|greater|more)\s+than|not|"
+                             r"at\s+(?:least|most))|(?:不)?(?:高|低|大|小|多|少)于|(?:不)?超过|至[多少])$", re.I)
+RANGE_BEFORE = re.compile(NUMBER + r"(?:\s*[A-Za-zµμΩ%‰]+)?\s*(?:[–—−~/÷±-]|\bto|\bout\s+of|\bof|至|到|分之)\s*$", re.I)
+RANGE_AFTER = re.compile(r"^\s*(?:[–—−~/÷±-]|\bto\b|\bout\s+of\b|\bof\b|至|到|分之)\s*" + NUMBER, re.I)
+LIST_START = re.compile(r"[\[(]" + NUMBER + r"\s*[,，]\s*$")
+LIST_END = re.compile(r"^\s*[,，]\s*" + NUMBER + r"\s*[\])]")
+UNIT_TAIL = re.compile(r"^\s*(?:(?:[/·⋅*^⁻⁺⁰¹²³⁴⁵⁶⁷⁸⁹]|\u2009[/·⋅])|"
+                       r"([A-Za-zµμΩ]+(?:\^?[+\-−]?\d+|[⁻⁺⁰¹²³⁴⁵⁶⁷⁸⁹]+)?)(?![A-Za-z0-9_]))")
 
 
 def unit_value(unit):
@@ -123,25 +132,52 @@ def token_value(quote, value, label):
     return matches[0]
 
 
-def verified_value(item, quote, unit_text=None):
+def adjacent_text(text, start, end):
+    """Read immediate context even when a supplied quotation clips the quantity."""
+    prefix = re.split(r"[\r\n]", text[:start])[-1].rstrip()
+    remainder = re.split(r"[\r\n]", text[end:], maxsplit=1)[0]
+    return prefix, remainder
+
+
+def unit_continues(remainder):
+    if re.match(r"^\s+per\s+(?:[A-Za-zµμΩ]+|\d)", remainder, re.I):
+        return True
+    match = UNIT_TAIL.match(remainder)
+    if not match:
+        return False
+    if not match.group(1):
+        return True
+    try:
+        unit_value(match.group(1))
+    except ValueError:
+        return False
+    return True
+
+
+def verified_value(item, quote, unit_text=None, context=None):
     value = item.get("value")
     token = token_value(quote, value, "quantity")
-    # Symbols in the source cannot disappear merely by being left out of the plan.
-    prefix = quote[:token.start()].rstrip()
-    require(not re.search(r"(?:<=|>=|!=|[<>≤≥≈≠±])$", prefix), "Quantity omits an adjacent relation")
-    remainder = quote[token.end():]
-    ambiguous = bool(UNCERTAIN_CONTEXT.search(quote) or re.match(
-        r"\s*(?:±|[–—]\s*[+\-−]?\d|-\s*\d|to\s+\d|/\s*\d)", remainder))
+    surrounding, offset = context if context is not None else (quote, 0)
+    prefix, remainder = adjacent_text(surrounding, offset + token.start(), offset + token.end())
+    require(not RELATION_BEFORE.search(prefix), "Quantity omits an adjacent relation")
     unit = item.get("unit")
     record = {"quote": quote, "value": value}
     if "unit" in item or "unit_quote" in item:
         unit_quote = item.get("unit_quote")
         require(nonempty(unit), "Missing unit")
-        locate(unit_text if unit_text is not None else quote, unit_quote, unique=True)
-        token_value(unit_quote, unit, "unit")
+        unit_container = unit_text if unit_text is not None else surrounding
+        start = locate(unit_container, unit_quote, unique=True)
+        unit_token = token_value(unit_quote, unit, "unit")
+        _, unit_tail = adjacent_text(unit_container, start + unit_token.start(), start + unit_token.end())
+        require(not unit_continues(unit_tail), "Unit quote omits part of a compound unit")
         record.update({"unit": unit, "unit_quote": unit_quote})
     try:
-        require(not ambiguous, "Range, uncertainty or denominator requires manual review")
+        bracketed = (LIST_START.search(prefix) and re.match(r"^\s*[\])]", remainder)
+                     or prefix.endswith(("[", "(")) and LIST_END.match(remainder))
+        require(not (UNCERTAIN_CONTEXT.search(quote) or RANGE_BEFORE.search(prefix)
+                     or RANGE_AFTER.match(remainder) or bracketed),
+                "Range, uncertainty or denominator requires a complete expression and manual review")
+        require(not unit_continues(remainder), "Quantity omits part of an adjacent unit or denominator")
         record["quantity"] = quantity(value, unit or "")
         record["status"] = "located"
     except (ValueError, InvalidOperation, OverflowError) as error:
@@ -158,13 +194,15 @@ def source_record(source, root):
     line = source.get("line")
     if line is None:
         index = locate(text, source.get("quote"), unique=True)
+        context = (text, index)
         actual_line = len(re.findall(r"\r\n|\r|\n", text[:index])) + 1
     else:
         lines = re.split(r"\r\n|\r|\n", text)
         require(type(line) is int and 1 <= line <= len(lines), "Invalid evidence line")
-        locate(lines[line - 1], source.get("quote"), unique=True)
+        evidence_line = lines[line - 1]
+        context = (evidence_line, locate(evidence_line, source.get("quote"), unique=True))
         actual_line = line
-    return dict(verified_value(source, source["quote"], text), file=source["file"],
+    return dict(verified_value(source, source["quote"], text, context), file=source["file"],
                 kind=source["kind"], locator=source["locator"], line=actual_line, sha256=digest(data))
 
 
@@ -172,10 +210,10 @@ def mention_record(mention, side, row, rows):
     require(row is not None, "Unknown change row")
     item = mention.get(side)
     require(isinstance(item, dict), "Missing " + side + " mapping")
-    locate(row[side], item.get("quote"), unique=True)
+    anchor = locate(row[side], item.get("quote"), unique=True)
     unit_row = item.get("unit_row")
     unit_text = row[side] if unit_row is None else rows[unit_row][side]
-    result = verified_value(item, item["quote"], unit_text)
+    result = verified_value(item, item["quote"], unit_text, (row[side], anchor))
     if unit_row is not None:
         result.update(unit_row=unit_row, unit_location=rows[unit_row]["location"])
     return result
@@ -190,6 +228,29 @@ def attempt(function, *args):
 
 def clean(record):
     return {key: value for key, value in record.items() if key != "quantity"}
+
+
+CONFLICT = {"value_mismatch", "dimension_mismatch", "relation_mismatch"}
+
+
+def disposition(source, source_before, before_after, source_after, reviewed):
+    if source.get("kind") != "supplied-source":
+        return "review", "draft_reference" if source.get("kind") == "draft-reference" else source_after
+    if source_after in CONFLICT:
+        if source_before in {"match", "equivalent_form"}:
+            return "review", "introduced_conflict"
+        if source_before in CONFLICT and before_after in {"match", "equivalent_form"}:
+            return "review", "preexisting_conflict"
+        return "review", "conflict_changed"
+    if source_after == "match":
+        if source_before in CONFLICT | {"precision_review"}:
+            return "corrected_to_source", "corrected_to_source"
+        if source_before == "match":
+            return "match", "match"
+    if reviewed and (source_after == "equivalent_form"
+                     or source_after == "match" and source_before == "equivalent_form"):
+        return "reviewed_equivalent", "equivalent_form"
+    return "review", source_after
 
 
 def audit_facts(plan, changes, root):
@@ -214,16 +275,14 @@ def audit_facts(plan, changes, root):
             source_before = comparison(source, before)
             before_after = comparison(before, after)
             source_after = comparison(source, after)
-            outcome = "review"
-            if source.get("kind") == "supplied-source" and source_after == "match":
-                if source_before in {"value_mismatch", "dimension_mismatch", "relation_mismatch", "precision_review"}:
-                    outcome = "corrected_to_source"
-                elif source_before == "match":
-                    outcome = "match"
+            reviewed = mention.get("reviewed")
+            require(reviewed is None or nonempty(reviewed), "Equivalence review needs a reason")
+            outcome, finding = disposition(source, source_before, before_after, source_after, reviewed)
             comparisons.append({"row": mention["row"], "location": row.get("location") if row else None,
                                 "before": clean(before), "after": clean(after),
                                 "source_vs_draft": source_before, "draft_vs_edited": before_after,
-                                "source_vs_edited": source_after, "status": outcome})
+                                "source_vs_edited": source_after, "status": outcome,
+                                "finding": finding, "reviewed": reviewed})
         results.append({"id": fact["id"], "context": fact["context"], "source": clean(source),
                         "source_mapping": source_spec, "mentions": comparisons})
     mention_count = sum(len(fact["mentions"]) for fact in results)

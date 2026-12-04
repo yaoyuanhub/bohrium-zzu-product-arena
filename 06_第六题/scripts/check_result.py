@@ -67,7 +67,7 @@ def field_schema(description):
     return description
 
 
-def from_fields(fields, extras):
+def from_fields(fields, extras, required_names=None):
     if isinstance(fields, list):
         descriptors = {}
         for field in fields:
@@ -85,13 +85,20 @@ def from_fields(fields, extras):
     properties, required = {}, []
     for name, description in descriptors.items():
         require(nonempty(name), "Missing field name")
-        if isinstance(description, dict) and isinstance(description.get("required"), bool):
-            if description["required"]:
-                required.append(name)
-            description = {k: v for k, v in description.items() if k != "required"}
-        else:
+        is_required = required_names is None or name in required_names
+        if isinstance(description, dict):
+            if isinstance(description.get("required"), bool):
+                is_required = description["required"]
+                description = {k: v for k, v in description.items() if k != "required"}
+            if "optional" in description:
+                require(type(description["optional"]) is bool, "optional must be boolean for " + name)
+                is_required = not description["optional"]
+                description = {k: v for k, v in description.items() if k != "optional"}
+        if is_required:
             required.append(name)
         properties[name] = field_schema(description)
+    if required_names is not None:
+        require(set(required_names) <= properties.keys(), "required_fields names an undefined field")
     return dict({"type": "object", "properties": properties, "required": required}, **extras)
 
 
@@ -99,8 +106,21 @@ def normalize(contract):
     if isinstance(contract, list):
         return from_fields(contract, {})
     require(isinstance(contract, dict), "Unsupported or missing output_contract")
-    if "fields" in contract:
-        return from_fields(contract["fields"], {k: v for k, v in contract.items() if k != "fields"})
+    if "fields" in contract or "required_fields" in contract:
+        extras = {k: v for k, v in contract.items() if k not in {"fields", "required_fields"}}
+        if "required_fields" not in contract:
+            return from_fields(contract["fields"], extras)
+        required = contract["required_fields"]
+        if "fields" in contract or "properties" in contract:
+            require(isinstance(required, list) and all(nonempty(k) for k in required),
+                    "required_fields must list names when a field inventory is present")
+            if "fields" in contract:
+                return from_fields(contract["fields"], extras, required)
+            properties = extras["properties"]
+            require(isinstance(properties, dict) and set(required) <= properties.keys(),
+                    "required_fields names an undefined property")
+            return dict(extras, required=required)
+        return from_fields(required, extras)
     schema_markers = {"properties", "additionalProperties", "$schema", "$ref", "allOf", "oneOf", "anyOf"}
     if schema_markers & contract.keys() or isinstance(contract.get("required"), list) or contract.get("type") == "object":
         return contract
