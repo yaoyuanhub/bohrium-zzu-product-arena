@@ -3,6 +3,7 @@
 从 Skill 解压根目录运行。论文、样本和数值均为教学用虚构材料。
 
 ```sh
+python -X utf8 -B scripts/graph_tool.py check-result --case examples/input/case.json --initialize output --output work/initial-validation.json
 python -X utf8 -B scripts/graph_tool.py index --input-dir examples/input --output work/material-index.json
 python -X utf8 -B scripts/graph_tool.py build --candidate examples/draft.json --index work/material-index.json --case examples/input/case.json --output-dir work/attempt
 python -X utf8 -B scripts/graph_tool.py check-result --case examples/input/case.json --result work/attempt/result.json --graph work/attempt/graph.json --queries work/attempt/query-results.json --validation work/attempt/validation.json --output work/attempt/final-validation.json --publish-to output

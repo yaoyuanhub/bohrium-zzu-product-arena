@@ -31,6 +31,10 @@ alignments 写 left、right、decision、reason、evidence，决策取 merge、d
 
 每条 responses 含 question、query_ids、answer，可加 original_question。result_layout 使用实际字段名和类型。以 `{"$artifact":"graph.json","pointer":"/nodes"}` 引入当前轮次片段。JSON 制品包括 graph.json、query-results.json、answers.json、sources.json、issues.json、changes.json。GraphML 和 Markdown 从同一图生成。
 
-build 和 check-result 都可提供 `--fields FIELD ...`、`--queries-at /pointer`、`--success-value VALUE` 及 `--partial-value VALUE`。先让候选输出自己的合同状态码，再通过两步使用相同设置。对于按合同放在字符串或其他形状里的答复，显式以空查询指针跳过查询数组定位，依旧逐条实跑并校验文字答复。标记有严格嵌套约束的结构使用 schema 契约，项目涵盖必填、类型、枚举、长度、数值范围、封闭属性。报告列出需人工复核的其他描述或关键字。
+build 和 check-result 都可提供 `--fields FIELD ...`、`--queries-at /pointer`、`--success-value VALUE` 及 `--partial-value VALUE`。候选输出合同状态码，两步使用相同设置。初始检查也接收这些设置。对于不常见的必填字段，可用 `--initialize OUTPUT --initial-layout WORK/initial.json` 提供符合合同的手工部分结果。原文证据、图、查询和答复留空。实际工作说明可用“已读取 case.json、task.md 和输出合同。论文尚未索引，实体、关系、原文证据、查询和逐问答复均待核实。”有长度限制时可用“已读案例、任务和合同。论文与证据待核实。”
 
-`check-result --replay OUTPUT --case INPUT/case.json` 读取根字节和证据目录，复查原件哈希并重放候选。若本地 case 明定根级分享附件，可用 root_artifacts 将根文件名映射到 graph.graphml、graph.md、query-results.md。固定名字若已存在且内容不同，请为新版本使用独立输出目录。
+能嵌入时，用 `{"$artifact":"query-results.json","pointer":"/queries"}` 交付完整查询行。每行包含原问、表达式、执行状态、命中、子图和原文定位、限制、答复关联。零命中保留运行范围与限制。封闭或紧凑合同若允许一个文本制品引用，在它规定的字段使用 `{"$artifact":"query-results.json","reference":true}`。若它允许含 artifact 和 sha256 的对象，则用 `"reference":"object"`。引用固定同轮完整查询结果和附带的答复、子图与原文。合同若指定只放查询 ID 的数组，仍需在允许的字段中交付该引用。紧凑合同中指向引用字段也可使用 `--queries-at`。回复与查询、或紧凑引用的证据摘要，均以同轮重放核验。
+
+`check-result --replay OUTPUT --case INPUT/case.json` 在锁内读取根结果、校验固定附件及快照，随后复查原件和重跑查询。通常快照在 `OUTPUT/evidence/<result.json 的 SHA-256>/`。根字节相同而制品发生变化时，以 `OUTPUT/.active-snapshot.json` 的 snapshot 字段定位当前快照。紧凑引用中的 SHA-256 用于核对快照内 query-results.json 的原始字节。
+
+本地 case 可用 root_artifacts 将固定根文件名映射到 graph.graphml、graph.md、query-results.md。发布前冻结同轮结果、附件、摘要和校验。每个根文件用原子替换写入，多文件之间使用锁和持久化切换记录。进程若中途退出，下一次初始化、发布或回放根据实际提交点恢复完整一轮。CLI 读者与发布共用锁，绕过 CLI 的读者在切换期间可能看到新旧文件混合。以回放通过后的文件交给外部读取。

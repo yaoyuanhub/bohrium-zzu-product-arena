@@ -3,7 +3,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 
-from common import Invalid, nonempty, pointer_get
+from common import Invalid, digest, json_bytes, nonempty, pointer_get
 from graph import require
 
 TYPES = {
@@ -171,9 +171,16 @@ def materialize(layout, artifacts):
         return layout
     if "$artifact" not in layout:
         return {key: materialize(section, artifacts) for key, section in layout.items()}
-    require(layout.keys() <= {"$artifact", "pointer"}, "artifact reference allows a single optional pointer")
+    require(layout.keys() <= {"$artifact", "pointer", "reference"}, "unsupported artifact layout option")
     name = layout["$artifact"]
     require(isinstance(name, str) and name in ARTIFACTS, "artifact reference must select a current JSON artifact")
+    if "reference" in layout:
+        require(name == "query-results.json" and "pointer" not in layout,
+                "a compact reading reference must name all of query-results.json")
+        mode = layout["reference"]
+        require(mode is True or mode == "object", "reference must be true or object")
+        sha = digest(json_bytes(artifacts[name]))
+        return {"artifact": name, "sha256": sha} if mode == "object" else f"{name}#sha256={sha}"
     return pointer_get(artifacts[name], layout.get("pointer", ""))
 
 
@@ -198,7 +205,77 @@ def query_arrays(value, name=""):
         yield value
 
 
-def final_check(case, result, graph, queries, answers, settings):
+def query_references(value):
+    if isinstance(value, dict):
+        if value.get("artifact") == "query-results.json":
+            yield value.get("sha256")
+        else:
+            for item in value.values():
+                yield from query_references(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from query_references(item)
+    elif isinstance(value, str) and value.startswith("query-results.json#sha256="):
+        yield value.split("=", 1)[1]
+
+
+def verify_delivered_queries(result, queries, answers, settings, required, errors):
+    """Check root projections against this run, with an explicit compact-evidence form."""
+    actual = {row["id"]: row for row in queries["queries"]}
+    expected_sha = digest(json_bytes(queries))
+    references = list(query_references(result))
+    if any(sha != expected_sha for sha in references):
+        errors.append("query evidence reference does not match this run's query-results.json")
+    compact = expected_sha in references
+    where = settings.get("queries_at")
+    if where:
+        chosen = pointer_get(result, where)
+        if isinstance(chosen, list):
+            containers = [chosen]
+        else:
+            if expected_sha not in list(query_references(chosen)):
+                errors.append(f"queries_at {where}: expected a query array or its verified reference")
+            containers = []
+    else:
+        containers = [] if where == "" else list(query_arrays(result))
+    delivered = set()
+    full_fields = {"id", "question", "expression", "executed", "status", "node_ids", "edge_ids",
+                   "subgraph", "limitations", "scope", "responses"}
+    for container in containers:
+        local_ids = set()
+        for item in container:
+            if isinstance(item, dict):
+                key = item.get("id")
+            else:
+                key = item if compact else None
+            if not nonempty(key) or key not in actual:
+                errors.append("result contains a query without a replayable ID")
+                continue
+            if key in local_ids:
+                errors.append(f"duplicate result query: {key}")
+            local_ids.add(key)
+            delivered.add(key)
+            if not isinstance(item, dict):
+                continue
+            row = actual[key]
+            if not compact:
+                absent = sorted(full_fields - item.keys())
+                if absent:
+                    errors.append(f"result query {key}: missing replay fields {', '.join(absent)}")
+            for field, value in item.items():
+                if field in row and not same_json(value, row[field]):
+                    errors.append(f"result query {key}: {field} differs from replay")
+            if "answer" in item and not row.get("answer"):
+                errors.append(f"result query {key}: answer has no corresponding response")
+    if not compact and (actual or required) and (not containers or delivered != actual.keys()):
+        errors.append("result must deliver the executed queries or a verified same-round evidence reference")
+    strings = list(all_strings(result))
+    for row in answers["responses"]:
+        if (not compact or not row["query_ids"]) and not any(row["answer"] in text for text in strings):
+            errors.append(f"result omits the written answer for {row['question']}")
+
+
+def final_check(case, result, graph, queries, answers, settings, legacy=False):
     errors, warnings, checks = [], set(), {}
     schema = contract_schema(case["output_contract"], settings, warnings)
     validate_schema(result, schema, "", errors, warnings, checks)
@@ -209,6 +286,14 @@ def final_check(case, result, graph, queries, answers, settings):
     statuses = [known_status(result[key], settings) for key in STATUS_KEYS if key in result]
     if not statuses or any(status != graph["status"] for status in statuses):
         errors.append("result status disagrees with the verified graph")
+    if not legacy:
+        verify_delivered_queries(result, queries, answers, settings, graph["status"] == "success", errors)
+        if graph["status"] == "partial":
+            missing_details = [issue["detail"] for issue in graph["issues"]]
+            if not any(detail in text for text in all_strings(result) for detail in missing_details):
+                errors.append("partial result must state an actual limitation from the graph")
+        return errors, sorted(warnings), checks
+    # Historical snapshots replay under the contract rules that produced their report.
     where = settings.get("queries_at")
     containers = list(query_arrays(result))
     if where:

@@ -1,26 +1,20 @@
 """Index inputs, build a candidate, or independently check and publish the result."""
 import argparse
 import json
-import os
 import sys
-import tempfile
-import time
 import xml.etree.ElementTree as ET
-from contextlib import contextmanager
 from pathlib import Path
 
 from caseio import (artifact_data, final_check, graph_markdown, graphml, materialize,
                     query_markdown, same_json)
 from common import Invalid, atomic_write, decode_json, digest, file_digest, json_bytes, read_json, write_json
 from graph import Diagnostics, compile_graph, require
+from initial import inspect_initial, propose_initial, read_case_and_task
 from intake import current_index, save_index
+from publishing import SWITCH, load_snapshot, publish, root_bindings
 from query import execute_all
 
 BAD_INPUT = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ET.ParseError)
-SUPPORT = ("candidate.json", "material-index.json", "settings.json")
-REPORTS = ("validation.json", "final-validation.json")
-EXPORTS = ("graph.md", "query-results.md", "graph.graphml")
-ESSENTIAL = ("result.json", "graph.json", "query-results.json", "answers.json", *SUPPORT, *REPORTS, *EXPORTS)
 SETTING_KEYS = ("fields", "queries_at", "success_value", "partial_value")
 
 
@@ -66,7 +60,7 @@ def build(args):
                        "query_statuses": {row["id"]: row["status"] for row in queries["queries"]}})
         if not diagnostics.errors:
             outputs.update({"candidate.json": json_bytes(candidate), "material-index.json": json_bytes(index),
-                            "settings.json": json_bytes(settings)})
+                            "settings.json": json_bytes(settings), "intake-summary.json": json_bytes(summary)})
             if previous is not None:
                 outputs["previous-graph.json"] = json_bytes(previous)
             report["files"] = {name: digest(data) for name, data in outputs.items()}
@@ -80,121 +74,70 @@ def build(args):
     return 0 if report["valid"] else 2
 
 
-def load_snapshot(output):
-    root = output / "result.json"
-    result = root.read_bytes()
-    folder = output / "evidence" / digest(result)
-    verification = read_json(folder / "verification.json")
-    require(verification["result_sha256"] == digest(result), "snapshot's result fingerprint disagrees with root")
-    require(set(ESSENTIAL) <= verification["files"].keys(), "verification omits required artifacts")
-    for name, sha in verification["files"].items():
-        require(Path(name).name == name and file_digest(folder / name) == sha,
-                f"evidence fingerprint mismatch for {name}")
-    require((folder / "result.json").read_bytes() == result, "snapshot's result bytes differ from root")
-    for name, sha in verification.get("root_files", {}).items():
-        require(Path(name).name == name and file_digest(output / name) == sha,
-                f"root attachment fingerprint mismatch for {name}")
-    return result, folder, verification
+def report_result(args, report):
+    if args.output:
+        write_json(Path(args.output).resolve(), report)
+    else:
+        print(json.dumps(report, ensure_ascii=True))
+    return 0 if report["valid"] else 3
 
 
-@contextmanager
-def publish_lock(output):
-    output.mkdir(parents=True, exist_ok=True)
-    lock_file = output / ".publish.lock"
-    with lock_file.open("a+b") as stream:
-        if os.name == "nt":
-            import msvcrt
-            stream.seek(0, os.SEEK_END)
-            if stream.tell() == 0:
-                stream.write(b"\0")
-                stream.flush()
-            deadline = time.monotonic() + 20
-            while True:
-                try:
-                    stream.seek(0)
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError as error:
-                    if time.monotonic() >= deadline:
-                        raise Invalid("timed out waiting for the output lock") from error
-                    time.sleep(0.05)
-            try:
-                yield
-            finally:
-                stream.seek(0)
-                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(stream, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(stream, fcntl.LOCK_UN)
-
-
-def root_attachments(case, files):
-    declared = case.get("root_artifacts", {})
-    require(isinstance(declared, dict), "root_artifacts must map root names to generated files")
-    attachments = {}
-    for name, value in declared.items():
-        require(Path(name).name == name and name not in {"result.json", "verification.json", "evidence",
-                                                         ".publish.lock"} and not name.startswith("."),
-                f"invalid root attachment name: {name}")
-        require(isinstance(value, str) and value in EXPORTS, f"unknown generated root attachment: {value}")
-        attachments[name] = files[value]
-    return attachments
-
-
-def publish(output, case, index, files, report):
-    result = files["result.json"]
-    sha = digest(result)
-    evidence_root = output / "evidence"
-    snapshot = evidence_root / sha
-    root_files = root_attachments(case, files)
-    verification = {"case_id": case["case_id"], "status": report["status"], "result_sha256": sha,
-                    "case_sha256": index["case_sha256"], "task_sha256": index["task_sha256"],
-                    "query_count": report["query_count"], "response_count": report["response_count"],
-                    "files": {name: digest(data) for name, data in files.items()},
-                    "root_files": {name: digest(data) for name, data in root_files.items()}}
-    contents = {**files, "verification.json": json_bytes(verification)}
-    with publish_lock(output):
-        if (output / "result.json").is_file():
-            _, _, prior = load_snapshot(output)
+def initialize(args):
+    report = {"valid": False, "kind": "initial", "errors": [], "warnings": []}
+    try:
+        require(not any((args.replay, args.publish_to, args.result, args.graph, args.queries, args.validation)),
+                "--initialize is a separate check-result action")
+        case, facts = read_case_and_task(args.case)
+        output = Path(args.initialize).resolve()
+        present = (output / "result.json").exists() or (output / SWITCH).exists()
+        current = load_snapshot(output, required=False) if present else None
+        if current:
+            _, _, prior = current
             require(prior["case_id"] == case["case_id"], "output folder already belongs to a different case")
-            require(not (prior["status"] == "success" and report["status"] != "success"),
-                    "a partial candidate cannot replace a published success")
-        for name, data in root_files.items():
-            path = output / name
-            if path.exists():
-                require(path.is_file() and path.read_bytes() == data,
-                        f"root attachment {name} would change; use a new output directory for atomic publication")
-        evidence_root.mkdir(exist_ok=True)
-        if snapshot.exists():
-            require(all((snapshot / name).is_file() and (snapshot / name).read_bytes() == data
-                        for name, data in contents.items()) and
-                    {path.name for path in snapshot.iterdir()} == contents.keys(),
-                    "result digest already points to a different evidence set")
+            report.update({"valid": True, "action": "kept_existing", "case_id": case["case_id"],
+                           "status": prior["status"], "active_kind": prior.get("kind", "verified")})
         else:
-            with tempfile.TemporaryDirectory(dir=evidence_root, prefix=".staging-") as temp:
-                staging = Path(temp) / "snapshot"
-                staging.mkdir()
-                for name, data in contents.items():
-                    atomic_write(staging / name, data)
-                os.replace(staging, snapshot)
-        for name, data in root_files.items():
-            if not (output / name).exists():
-                atomic_write(output / name, data)
-        atomic_write(output / "result.json", result)
+            settings = settings_of(args)
+            initial = read_json(args.initial_layout) if args.initial_layout else propose_initial(case, settings)
+            report = inspect_initial(case, initial, settings)
+            if report["valid"]:
+                files = {"result.json": json_bytes(initial), "settings.json": json_bytes(settings),
+                         "initial-validation.json": json_bytes(report)}
+                report["action"] = publish(output, case, facts, files, report, initial=True)
+    except BAD_INPUT as error:
+        report["valid"] = False
+        report["errors"].append(str(error))
+    return report_result(args, report)
+
+
+def replay_initial(args, root_result, folder, snapshot):
+    case, facts = read_case_and_task(args.case)
+    require(case["case_id"] == snapshot["case_id"] and all(snapshot[key] == value for key, value in facts.items()),
+            "initial result belongs to different case/task bytes")
+    baseline = read_json(folder / "settings.json")
+    require(snapshot["status"] == "partial" and snapshot["query_count"] == snapshot["response_count"] == 0
+            and not snapshot["root_files"], "initial snapshot declares verified evidence")
+    require(settings_of(args, baseline) == baseline, "initial replay settings differ from the published settings")
+    report = inspect_initial(case, decode_json(root_result), baseline)
+    require((folder / "initial-validation.json").read_bytes() == json_bytes(report),
+            "initial validation differs from replay")
+    return report
 
 
 def check(args):
+    if args.initialize:
+        return initialize(args)
     report = {"valid": False, "errors": [], "warnings": [], "checked_fields": {}}
     snapshot_info = None
-    output_dir = Path(args.output).resolve() if args.output else None
     try:
+        require(not args.initial_layout, "--initial-layout requires --initialize")
+        if args.publish_to and (Path(args.publish_to) / SWITCH).exists():
+            load_snapshot(Path(args.publish_to).resolve(), required=False)
         if args.replay:
-            require(not args.publish_to, "replay is read-only")
+            require(not args.publish_to, "replay cannot publish a new candidate")
             root_result, folder, snapshot_info = load_snapshot(Path(args.replay).resolve())
+            if snapshot_info.get("kind") == "initial":
+                return report_result(args, replay_initial(args, root_result, folder, snapshot_info))
         else:
             require(args.result and args.graph and args.queries and args.validation,
                     "supply result, graph, queries and validation, or use --replay")
@@ -220,13 +163,16 @@ def check(args):
             report["errors"].extend(diagnostics.errors)
         case = read_json(args.case)
         result = decode_json(root_result)
-        errors, warnings, checks = final_check(case, result, graph, queries, answers, settings)
+        legacy = bool(snapshot_info and "format" not in snapshot_info)
+        errors, warnings, checks = final_check(case, result, graph, queries, answers, settings, legacy=legacy)
         report.update({"case_id": graph["case_id"], "status": graph["status"], "warnings": warnings,
                        "query_count": len(queries["queries"]), "response_count": len(answers["responses"]),
                        "checked_fields": checks})
         report["errors"].extend(errors)
         checked = {**rebuilt, "candidate.json": json_bytes(candidate), "material-index.json": json_bytes(index),
                    "settings.json": json_bytes(settings)}
+        if "intake-summary.json" in validation["files"]:
+            checked["intake-summary.json"] = json_bytes(summary)
         if previous is not None:
             checked["previous-graph.json"] = json_bytes(previous)
         actual = {name: (folder / name).read_bytes() for name in checked}
@@ -242,6 +188,9 @@ def check(args):
                                ("query_count", report["query_count"]), ("response_count", report["response_count"])):
                 if snapshot_info[key] != value:
                     report["errors"].append(f"verification.json: {key} differs from the replay")
+            expected_root_files = {name: digest(actual[key]) for name, key in root_bindings(case, actual).items()}
+            if snapshot_info["root_files"] != expected_root_files:
+                report["errors"].append("verification.json: fixed root attachments differ from the case")
         if not report["errors"]:
             report["valid"] = True
             actual["final-validation.json"] = json_bytes(report)
@@ -249,15 +198,12 @@ def check(args):
                 require((folder / "final-validation.json").read_bytes() == actual["final-validation.json"],
                         "snapshot final-validation differs from replay")
             if args.publish_to:
+                actual.setdefault("intake-summary.json", json_bytes(summary))
                 publish(Path(args.publish_to).resolve(), case, index, actual, report)
     except BAD_INPUT as error:
         report["valid"] = False
         report["errors"].append(str(error))
-    if output_dir:
-        write_json(output_dir, report)
-    else:
-        print(json.dumps(report, ensure_ascii=True))
-    return 0 if report["valid"] else 3
+    return report_result(args, report)
 
 
 def options(parser):
@@ -284,6 +230,8 @@ def main():
     result.add_argument("--case", required=True)
     for flag in ("result", "graph", "queries", "validation", "output", "publish-to", "replay"):
         result.add_argument(f"--{flag}")
+    result.add_argument("--initialize", help="write a case-only partial checkpoint to this output directory")
+    result.add_argument("--initial-layout", help="explicit case-only result JSON for an unusual contract")
     options(result)
     args = parser.parse_args()
     if args.command == "index":
