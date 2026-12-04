@@ -241,6 +241,8 @@ def verify_delivered_queries(result, queries, answers, settings, required, error
     delivered = set()
     full_fields = {"id", "question", "expression", "executed", "status", "node_ids", "edge_ids",
                    "subgraph", "limitations", "scope", "responses"}
+    if any("type" in row for row in actual.values()):
+        full_fields.update({"type", "matches", "uncertainty"})
     for container in containers:
         local_ids = set()
         for item in container:
@@ -396,10 +398,15 @@ def query_markdown(queries):
 
 def graphml(graph):
     root = ET.Element("graphml", {"xmlns": "http://graphml.graphdrawing.org/xmlns"})
-    for identifier, target in (("case_id", "graph"), ("label", "node"), ("members", "node"),
+    modern = "schema_version" in graph
+    fields = (("case_id", "graph"), ("label", "node"), ("members", "node"),
                                ("evidence", "all"), ("relation", "edge"), ("qualifiers", "edge"),
                                ("source_id", "edge"), ("voice", "edge"), ("polarity", "edge"),
-                               ("local_endpoints", "edge")):
+                               ("local_endpoints", "edge"))
+    if modern:
+        fields += (("type", "node"), ("scope", "node"), ("predicate", "edge"), ("conditions", "edge"),
+                   ("claim_mode", "edge"), ("evidence_strength", "edge"))
+    for identifier, target in fields:
         ET.SubElement(root, "key", {"id": identifier, "for": target, "attr.name": identifier, "attr.type": "string"})
     body = ET.SubElement(root, "graph", {"id": "G", "edgedefault": "directed"})
 
@@ -414,9 +421,15 @@ def graphml(graph):
         data(item, "label", node["label"])
         data(item, "members", node["member_ids"])
         data(item, "evidence", node["evidence"])
+        if modern:
+            for key in ("type", "scope"):
+                data(item, key, node[key])
     for edge in graph["edges"]:
         item = ET.SubElement(body, "edge", {"id": edge["id"], "source": edge["from"], "target": edge["to"]})
         for key in ("relation", "qualifiers", "source_id", "voice", "polarity", "evidence"):
             data(item, key, edge[key])
+        if modern:
+            for key in ("predicate", "conditions", "claim_mode", "evidence_strength"):
+                data(item, key, edge[key])
         data(item, "local_endpoints", [edge["local_from"], edge["local_to"]])
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)

@@ -1,0 +1,293 @@
+{
+  "_notice": "虚构教学材料。段落、实验条件和读数仅用于演练。",
+  "case_id": "fictional-phase-tap",
+  "status": "success",
+  "papers": [
+    {
+      "source_id": "shield",
+      "title": "虚构的屏蔽台实验"
+    },
+    {
+      "source_id": "open",
+      "title": "虚构的开放台实验"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "phase-tap",
+      "label": "Phase tap",
+      "type": "method",
+      "scope": "concept",
+      "aliases": [
+        "Phase tap"
+      ],
+      "evidence": [
+        {
+          "source_id": "shield",
+          "paragraph_id": "p1",
+          "quote": "Phase tap monitored Cell Z"
+        },
+        {
+          "source_id": "open",
+          "paragraph_id": "p1",
+          "quote": "Phase tap monitored Cell Z"
+        }
+      ]
+    },
+    {
+      "id": "shield-cell",
+      "label": "Cell Z",
+      "type": "sample",
+      "scope": "study_specific",
+      "aliases": [],
+      "evidence": [
+        {
+          "source_id": "shield",
+          "paragraph_id": "p1",
+          "quote": "Cell Z during 40 cycles on a shielded bench"
+        }
+      ]
+    },
+    {
+      "id": "open-cell",
+      "label": "Cell Z",
+      "type": "sample",
+      "scope": "study_specific",
+      "aliases": [],
+      "evidence": [
+        {
+          "source_id": "open",
+          "paragraph_id": "p1",
+          "quote": "Cell Z for 120 cycles on an open bench"
+        }
+      ]
+    },
+    {
+      "id": "shield-delay",
+      "label": "0.42 microseconds",
+      "type": "quantity",
+      "scope": "study_specific",
+      "aliases": [],
+      "evidence": [
+        {
+          "source_id": "shield",
+          "paragraph_id": "p1",
+          "quote": "delay of 0.42 microseconds"
+        }
+      ]
+    },
+    {
+      "id": "open-delay",
+      "label": "0.71 microseconds",
+      "type": "quantity",
+      "scope": "study_specific",
+      "aliases": [],
+      "evidence": [
+        {
+          "source_id": "open",
+          "paragraph_id": "p1",
+          "quote": "delay of 0.71 microseconds"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "screened-study",
+      "subject": "phase-tap",
+      "predicate": "applied_to",
+      "object": "shield-cell",
+      "conditions": "屏蔽台，40 个周期",
+      "claim_mode": "direct",
+      "evidence_strength": "direct",
+      "evidence": [
+        {
+          "source_id": "shield",
+          "paragraph_id": "p1",
+          "quote": "Phase tap monitored Cell Z during 40 cycles on a shielded bench. It reported a delay of 0.42 microseconds."
+        }
+      ]
+    },
+    {
+      "id": "open-study",
+      "subject": "phase-tap",
+      "predicate": "applied_to",
+      "object": "open-cell",
+      "conditions": "开放台，120 个周期",
+      "claim_mode": "direct",
+      "evidence_strength": "direct",
+      "evidence": [
+        {
+          "source_id": "open",
+          "paragraph_id": "p1",
+          "quote": "Phase tap monitored Cell Z for 120 cycles on an open bench. It reported a delay of 0.71 microseconds."
+        }
+      ]
+    },
+    {
+      "id": "screened-report",
+      "subject": "phase-tap",
+      "predicate": "reports",
+      "object": "shield-delay",
+      "conditions": "40 cycles · shielded bench",
+      "claim_mode": "direct",
+      "evidence_strength": "direct",
+      "evidence": [
+        {
+          "source_id": "shield",
+          "paragraph_id": "p1",
+          "quote": "Phase tap monitored Cell Z during 40 cycles on a shielded bench. It reported a delay of 0.42 microseconds."
+        }
+      ]
+    },
+    {
+      "id": "open-report",
+      "subject": "phase-tap",
+      "predicate": "reports",
+      "object": "open-delay",
+      "conditions": "120 cycles · open bench",
+      "claim_mode": "direct",
+      "evidence_strength": "direct",
+      "evidence": [
+        {
+          "source_id": "open",
+          "paragraph_id": "p1",
+          "quote": "Phase tap monitored Cell Z for 120 cycles on an open bench. It reported a delay of 0.71 microseconds."
+        }
+      ]
+    }
+  ],
+  "alignments": [
+    {
+      "scope": "cross_paper",
+      "decision": "merged",
+      "surfaces": [
+        "Phase tap in the shielded test",
+        "Phase tap in the open test"
+      ],
+      "node_ids": [
+        "phase-tap"
+      ],
+      "rationale": "两个虚构实验使用同一方法名，逐篇保留方法证据。",
+      "evidence": [
+        {
+          "source_id": "shield",
+          "paragraph_id": "p1",
+          "quote": "Phase tap monitored Cell Z"
+        },
+        {
+          "source_id": "open",
+          "paragraph_id": "p1",
+          "quote": "Phase tap monitored Cell Z"
+        }
+      ]
+    },
+    {
+      "scope": "cross_paper",
+      "decision": "kept_separate",
+      "surfaces": [
+        "Cell Z in shield",
+        "Cell Z in open"
+      ],
+      "node_ids": [
+        "shield-cell",
+        "open-cell"
+      ],
+      "rationale": "同名样品在不同条件下出现，原文没有同一试样标识。",
+      "evidence": [
+        {
+          "source_id": "shield",
+          "paragraph_id": "p1",
+          "quote": "Cell Z during 40 cycles"
+        },
+        {
+          "source_id": "open",
+          "paragraph_id": "p1",
+          "quote": "Cell Z for 120 cycles"
+        }
+      ]
+    }
+  ],
+  "conflicts": [
+    {
+      "id": "bench-conditions",
+      "kind": "condition_difference",
+      "status": "resolved_by_source_scope",
+      "description": "两个延迟来自不同台架条件。",
+      "edge_ids": [
+        "screened-report",
+        "open-report"
+      ],
+      "evidence": [
+        {
+          "source_id": "shield",
+          "paragraph_id": "p1",
+          "quote": "Phase tap monitored Cell Z during 40 cycles on a shielded bench. It reported a delay of 0.42 microseconds."
+        },
+        {
+          "source_id": "open",
+          "paragraph_id": "p1",
+          "quote": "Phase tap monitored Cell Z for 120 cycles on an open bench. It reported a delay of 0.71 microseconds."
+        }
+      ]
+    }
+  ],
+  "uncertainties": [
+    {
+      "id": "no-temperature",
+      "description": "两份段落没有给出温度。",
+      "related_ids": [
+        "shield-cell",
+        "open-cell"
+      ]
+    }
+  ],
+  "changes": [
+    {
+      "action": "initial_build",
+      "details": "建立逐篇试样、条件与读数。",
+      "target_ids": [
+        "phase-tap",
+        "shield-cell",
+        "open-cell"
+      ]
+    }
+  ],
+  "queries": [
+    {
+      "id": "q-method",
+      "type": "search_nodes",
+      "question": "Phase tap 指向哪个规范方法？",
+      "text": " PHASE TAP ",
+      "node_type": "method"
+    },
+    {
+      "id": "q-cell",
+      "type": "neighbors",
+      "question": "Cell Z 能唯一确定实验样品吗？",
+      "node": "Cell Z"
+    },
+    {
+      "id": "q-path",
+      "type": "paths",
+      "question": "从方法到屏蔽台读数是否有直接路径？",
+      "from": "phase-tap",
+      "to": "shield-delay",
+      "max_depth": 1
+    },
+    {
+      "id": "q-open",
+      "type": "find_relations",
+      "question": "开放台报告了哪个延迟？",
+      "predicate": "reports",
+      "source_id": "open",
+      "text": "120 cycles"
+    },
+    {
+      "id": "q-temperature",
+      "type": "find_relations",
+      "question": "是否有温度关系？",
+      "text": "temperature"
+    }
+  ]
+}

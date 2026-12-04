@@ -10,6 +10,7 @@ from common import Invalid, atomic_write, digest, file_digest, json_bytes, read_
 from graph import require
 
 EXPORTS = ("graph.md", "query-results.md", "graph.graphml")
+VISIBLE = (*EXPORTS, "graph.json", "query-results.json", "answers.json", "validation.json", "final-validation.json")
 REQUIRED_FILES = {"result.json", "graph.json", "query-results.json", "answers.json", "candidate.json",
                   "material-index.json", "settings.json", "validation.json", "final-validation.json", *EXPORTS}
 SWITCH = ".publish-switch.json"
@@ -74,10 +75,11 @@ def staged_snapshot(output, reference):
                 "snapshot reference does not match its verification manifest")
     version = info.get("format", 1)
     kind = info.get("kind", "verified")
-    require((version, kind) in {(1, "verified"), (2, "verified"), (2, "initial")},
+    require((version, kind) in {(1, "verified"), (2, "verified"), (2, "initial"),
+                               (3, "verified"), (3, "initial")},
             "unknown snapshot format")
     required = {"result.json", "settings.json", "initial-validation.json"} if kind == "initial" else REQUIRED_FILES
-    if kind == "verified" and version == 2:
+    if kind == "verified" and version >= 2:
         required = required | {"intake-summary.json"}
     require(required <= info["files"].keys(), "verification omits required artifacts")
     for name, file_sha in info["files"].items():
@@ -92,7 +94,8 @@ def staged_snapshot(output, reference):
         exported = sources.get(name)
         if version == 1:
             exported = next((key for key in EXPORTS if info["files"].get(key) == file_sha), None)
-        require(exported in EXPORTS and info["files"][exported] == file_sha,
+        allowed = VISIBLE if version >= 3 else EXPORTS
+        require(exported in allowed and info["files"][exported] == file_sha,
                 f"root attachment {name} does not match a frozen export")
         attachments[name] = (folder / exported).read_bytes()
     return folder, info, attachments
@@ -175,7 +178,7 @@ def load_snapshot(output, required=True):
         return current[:3] if current else None
 
 
-def root_bindings(case, files):
+def root_bindings(case, files, full=False):
     declared = case.get("root_artifacts", {})
     require(isinstance(declared, dict), "root_artifacts must map root names to generated files")
     require(len(declared) == len({name.casefold() for name in declared}), "root attachment names must be unique")
@@ -183,7 +186,12 @@ def root_bindings(case, files):
         require(root_attachment_name(name), f"invalid root attachment name: {name}")
         require(isinstance(value, str) and value in EXPORTS and value in files,
                 f"unknown generated root attachment: {value}")
-    return declared
+    standard = {name: name for name in VISIBLE} if full else {}
+    for name, source in declared.items():
+        collision = next((key for key in standard if key.casefold() == name.casefold()), None)
+        require(collision is None or collision == name == source,
+                f"fixed attachment collides with a regular deliverable: {name}")
+    return {**standard, **declared}
 
 
 def install_snapshot(output, files, info):
@@ -240,8 +248,8 @@ def switch_locked(output, current, files, info):
 
 
 def publish(output, case, facts, files, report, initial=False):
-    bindings = {} if initial else root_bindings(case, files)
-    info = {"format": 2, "kind": "initial" if initial else "verified",
+    bindings = {} if initial else root_bindings(case, files, full=True)
+    info = {"format": 3, "kind": "initial" if initial else "verified",
             "case_id": case["case_id"], "status": report["status"],
             "result_sha256": digest(files["result.json"]), "case_sha256": facts["case_sha256"],
             "task_sha256": facts["task_sha256"], "query_count": report["query_count"],

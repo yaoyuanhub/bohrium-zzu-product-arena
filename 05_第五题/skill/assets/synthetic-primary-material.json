@@ -1,0 +1,10 @@
+{
+  "source_id": "shield",
+  "title": "虚构的屏蔽台实验",
+  "paragraphs": [
+    {
+      "paragraph_id": "p1",
+      "text": "Phase tap monitored Cell Z during 40 cycles on a shielded bench. It reported a delay of 0.42 microseconds."
+    }
+  ]
+}

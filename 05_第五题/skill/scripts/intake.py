@@ -95,10 +95,12 @@ def resources_paths(root):
     return config, results
 
 
-def json_rows(value, source_aliases, source=None, path="", container="", root=True):
+def json_rows(value, source_aliases, source=None, path="", container="", root=True, modern=False):
+    ids = (*PARA_IDS, "paragraphID", "jats_paragraph_id", "pid") if modern else PARA_IDS
+    texts = (*TEXT_FIELDS, "markdown") if modern else TEXT_FIELDS
     if isinstance(value, list):
         for index, child in enumerate(value):
-            yield from json_rows(child, source_aliases, source, f"{path}/{index}", container, False)
+            yield from json_rows(child, source_aliases, source, f"{path}/{index}", container, False, modern)
     elif isinstance(value, dict):
         explicit = first(value, IDENTITY_FIELDS)
         if explicit:
@@ -110,29 +112,49 @@ def json_rows(value, source_aliases, source=None, path="", container="", root=Tr
             from_doi = source_aliases.get(declared_doi)
             source = from_doi if not explicit or from_doi == source else None
         section_is_paragraphs = container in PARA_GROUPS
-        pid = first(value, PARA_IDS)
+        pid = first(value, ids)
         if not pid and section_is_paragraphs:
             pid = first(value, ("id",))
-        raw = first(value, TEXT_FIELDS)
+        raw = first(value, texts)
         if source and pid and raw:
-            text_key = next(key for key in TEXT_FIELDS if value.get(key) == raw)
+            text_key = next(key for key in texts if value.get(key) == raw)
             yield source, pid, raw, {"type": "json_pointer", "value": f"{path}/{text_key}"}
         for key, child in value.items():
             child_path = f"{path}/{pointer_part(key)}"
             if section_is_paragraphs and source:
                 if nonempty(child) and not raw:
                     yield source, key, child, {"type": "json_pointer", "value": child_path}
-                elif isinstance(child, dict) and key not in TEXT_FIELDS:
-                    if not first(child, (*PARA_IDS, "id")) and first(child, TEXT_FIELDS):
+                elif isinstance(child, dict) and key not in texts:
+                    if not first(child, (*ids, "id")) and first(child, texts):
                         record = {**child, "paragraph_id": key}
-                        yield from json_rows(record, source_aliases, source, child_path, container, False)
+                        yield from json_rows(record, source_aliases, source, child_path, container, False, modern)
                         continue
             if isinstance(child, (dict, list)):
                 child_source = source
                 if key in source_aliases and container in {"sources", "papers", "documents", "articles", "materials"}:
                     child_source = source_aliases[key]
                 child_container = container if section_is_paragraphs and isinstance(child, dict) else key
-                yield from json_rows(child, source_aliases, child_source, child_path, child_container, False)
+                yield from json_rows(child, source_aliases, child_source, child_path, child_container, False, modern)
+
+
+def explicit_aggregate_sources(value, groups=False, root=True):
+    """Expose only names actually used to attribute a row or a real paper group."""
+    if isinstance(value, list):
+        for child in value:
+            yield from explicit_aggregate_sources(child, groups, False)
+    elif isinstance(value, dict):
+        if not root:
+            source = first(value, IDENTITY_FIELDS)
+            if source:
+                yield {**(metadata(value) if groups or any(key in value for key in PARA_GROUPS) else {}),
+                       "source_id": source}
+            elif groups and doi_value(value.get("doi")):
+                yield metadata(value)
+        for key, child in value.items():
+            papers = key in {"sources", "papers", "documents", "articles", "materials"}
+            if groups and isinstance(child, dict) and any(field in child for field in PARA_GROUPS):
+                yield {**metadata(child), "source_id": first(child, IDENTITY_FIELDS) or key}
+            yield from explicit_aggregate_sources(child, papers, False)
 
 
 def mapped_rows(doc, entry):
@@ -169,8 +191,9 @@ def xml_body(data):
     return ET.fromstring(data)
 
 
-def xml_metadata(root):
+def xml_metadata(root, modern=False):
     result = {}
+    authors = []
     for front in (item for item in root if xml_name(item) == "front"):
         for item in front.iter():
             name = xml_name(item)
@@ -180,6 +203,14 @@ def xml_metadata(root):
                 result["title"] = "".join(item.itertext())
             elif name == "license" and "license" not in result:
                 result["license"] = item.get("{http://www.w3.org/1999/xlink}href") or "".join(item.itertext())
+            elif modern and name == "contrib" and item.get("contrib-type") == "author":
+                author = next((child for child in item if xml_name(child) in {"name", "string-name", "collab"}), None)
+                if author is not None:
+                    parts = {xml_name(child): "".join(child.itertext()).strip() for child in author}
+                    full = " ".join(parts.get(key, "") for key in ("given-names", "surname")).strip()
+                    authors.append(full or "".join(author.itertext()).strip())
+    if authors:
+        result["authors"] = [author for author in authors if author]
     return result
 
 
@@ -242,7 +273,7 @@ def questions_of(case, task):
     return questions
 
 
-def build_index(root, options):
+def build_index(root, options, modern=False):
     root = Path(root).resolve()
     warnings, errors, fingerprints, unavailable = [], [], {}, []
     paragraphs, blocked, gap_notes, attachments = {}, set(), set(), []
@@ -292,8 +323,17 @@ def build_index(root, options):
         return alternatives[0] if alternatives else direct
 
     mapping = []
-    if options.get("mapping"):
-        entries = read_json(options["mapping"])
+    if options.get("mapping") or options.get("mapping_snapshot"):
+        if options.get("mapping_snapshot"):
+            frozen = options["mapping_snapshot"]
+            relative_map = frozen.get("input_relative")
+            if relative_map:
+                require_mapping = within(root, relative_map)
+                if digest(require_mapping.read_bytes()) != frozen["sha256"]:
+                    raise Invalid("mapping file fingerprint changed")
+            entries = frozen["contents"]
+        else:
+            entries = read_json(options["mapping"])
         if isinstance(entries, dict):
             entries = entries.get("sources")
         if not isinstance(entries, list) or any(not isinstance(row, dict) for row in entries):
@@ -422,7 +462,7 @@ def build_index(root, options):
                 raise Invalid("file_sha256 differs from the supplied file")
             is_xml = path.suffix.lower() == ".xml" or specification and specification.get("format") == "jats"
             document = xml_body(data) if is_xml else decode_json(data)
-            meta = xml_metadata(document) if is_xml else metadata(document)
+            meta = xml_metadata(document, modern=modern) if is_xml else metadata(document)
             if not expected:
                 matches = [key for key, registered in sources.items() if same_article(meta, registered)]
                 if len(matches) > 1:
@@ -462,7 +502,7 @@ def build_index(root, options):
             elif specification:
                 rows = list(mapped_rows(document, specification))
             else:
-                rows = list(json_rows(document, aliases, expected))
+                rows = list(json_rows(document, aliases, expected, modern=modern))
             if not rows:
                 diagnostic(unavailable, "missing_paragraphs", "no identified paragraph records", file, expected)
             if any(row[0] != expected for row in rows):
@@ -482,9 +522,27 @@ def build_index(root, options):
             if isinstance(aggregate, dict):
                 aggregate = {key: value for key, value in aggregate.items()
                              if key not in (*IDENTITY_FIELDS, "doi", "title", "authors")}
-            add(json_rows(aggregate, aliases), relative(aggregate_path), "aggregate")
+            if modern and not sources:
+                for row in explicit_aggregate_sources(aggregate):
+                    register(row, relative(aggregate_path))
+            add(json_rows(aggregate, aliases, modern=modern), relative(aggregate_path), "aggregate")
         except ITEM_ERRORS as error:
             diagnostic(unavailable, "parse_failure", error, relative(aggregate_path))
+    if modern:
+        independent = {}
+        for source in sorted(sources, key=lambda key: (sources[key].get("role") != "primary", key)):
+            text = sorted(" ".join(row["text"].split()) for row in paragraphs.values()
+                          if row["source_id"] == source and row["origin"] == "independent")
+            if not text or source in unusable:
+                continue
+            fingerprint = digest("\n".join(text).encode("utf-8"))
+            if fingerprint in independent:
+                other = independent[fingerprint]
+                unusable.add(source)
+                diagnostic(unavailable, "duplicate_article_text",
+                           f"independent paragraph corpus duplicates {other}; verify article identity", source=source)
+            else:
+                independent[fingerprint] = source
     for key in list(paragraphs):
         if key[0] in unusable:
             del paragraphs[key]
@@ -495,7 +553,8 @@ def build_index(root, options):
         meta["files"] = sorted(sources_by_path.get(source, []))
         meta["status"] = ("available" if any(row["origin"] == "independent" for row in rows)
                           else "aggregate_only" if rows else "unavailable")
-        meta["unavailable_reasons"] = [item for item in unavailable if item.get("source_id") == source]
+        material_diagnostics = unavailable + errors if modern else unavailable
+        meta["unavailable_reasons"] = [item for item in material_diagnostics if item.get("source_id") == source]
     errors.extend(unavailable)
     index = {"input_dir": str(root), "options": options, "case_id": case["case_id"], "files": fingerprints,
              "case_sha256": fingerprints["case.json"], "task_sha256": fingerprints["task.md"],
@@ -504,27 +563,52 @@ def build_index(root, options):
              "attachments": [item for item in attachments if item["source_id"] not in unusable],
              "incomplete": sum(meta["status"] == "available" for meta in sources.values()) < 2 or bool(errors),
              "warnings": warnings, "errors": errors, "unavailable_content": sorted(gap_notes)}
+    if modern:
+        index.update({"schema_version": "1.0", "paragraph_count": len(paragraphs),
+                      "materials": [{**sources[key],
+                                     "file_sha256": {name: fingerprints[name] for name in sources[key]["files"]}}
+                                    for key in sorted(sources)],
+                      "failed_materials": unavailable,
+                      "expected_independent_sources": max(2, len(sources))})
     summary = {"case_id": case["case_id"], "task": task, "questions": questions_of(case, task),
                "output_contract": case["output_contract"], "sources": sources, "warnings": warnings,
                "errors": errors, "unavailable_content": index["unavailable_content"]}
+    if modern and case.get("entity_types"):
+        summary["entity_types"] = case["entity_types"]
     return index, summary
 
 
 def save_index(root, output, options):
-    index, summary = build_index(root, options)
+    options = dict(options)
+    if options.get("mapping"):
+        path = Path(options.pop("mapping")).resolve()
+        material_root = Path(root).resolve()
+        raw = path.read_bytes()
+        options["mapping_snapshot"] = {"contents": decode_json(raw), "sha256": digest(raw),
+                                       "input_relative": (path.relative_to(material_root).as_posix()
+                                                          if path.is_relative_to(material_root) else None)}
+    index, summary = build_index(root, options, modern=True)
     write_json(output, index)
     write_json(Path(output).with_name("intake-summary.json"), summary)
     return index
 
 
-def current_index(path, case_path, expected=None):
+def current_index(path, case_path=None, expected=None, input_dir=None):
     index = read_json(path)
     if expected and file_digest(path) != expected:
         raise Invalid("material index fingerprint changed; rebuild the candidate")
-    root = Path(index["input_dir"])
-    if Path(case_path).resolve() != root / "case.json":
+    root = Path(input_dir if input_dir else index["input_dir"]).resolve()
+    if case_path and Path(case_path).resolve() != root / "case.json":
         raise Invalid("case path differs from the indexed case")
-    rebuilt, summary = build_index(root, index["options"])
+    for name, expected_hash in index["files"].items():
+        try:
+            actual_hash = file_digest(within(root, name))
+        except OSError as error:
+            raise Invalid(f"indexed input missing: {name}; run index again") from error
+        if actual_hash != expected_hash:
+            raise Invalid(f"indexed input fingerprint changed: {name}; run index again")
+    rebuilt, summary = build_index(root, index["options"], modern="schema_version" in index)
+    rebuilt["input_dir"] = index["input_dir"]
     if rebuilt != index:
         raise Invalid("indexed inputs or discovery changed; run index again")
     return index, summary

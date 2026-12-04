@@ -73,6 +73,16 @@ def qualifier_values(value):
         yield value
 
 
+def semantic_row(name, row):
+    if name == "node":
+        keys = ("id", "label", "kind", "member_ids", "aliases", "evidence")
+        return {**{key: row.get(key) for key in keys},
+                "scope": "instance" if row.get("scope") == "study_specific" else row.get("scope")}
+    keys = ("from", "to", "local_from", "local_to", "relation", "voice", "polarity", "qualifiers", "evidence")
+    return {**{key: row.get(key) for key in keys},
+            "evidence_strength": row.get("evidence_strength", "direct" if row.get("voice") == "own" else "indirect")}
+
+
 def evidence_for(values, index, diagnostics, label, field, object_id, optional=False):
     if not isinstance(values, list) or (not values and not optional):
         diagnostics.error(field, "provide evidence as a nonempty array", object_id)
@@ -80,6 +90,11 @@ def evidence_for(values, index, diagnostics, label, field, object_id, optional=F
     resolved = []
     for number, entry in enumerate(values):
         location = f"{field}/{number}"
+        declared = entry if isinstance(entry, dict) else {}
+        if declared:
+            entry = [declared.get(key) for key in ("source_id", "paragraph_id", "quote")]
+            if "surface" in declared:
+                entry.append(declared["surface"])
         source = entry[0] if isinstance(entry, list) and entry and isinstance(entry[0], str) else None
         pid = entry[1] if isinstance(entry, list) and len(entry) > 1 and isinstance(entry[1], str) else None
         try:
@@ -94,12 +109,18 @@ def evidence_for(values, index, diagnostics, label, field, object_id, optional=F
             item = {"source_id": source, "paragraph_id": pid, "quote": quote,
                     "start": begin, "end": end, "file": paragraph["file"],
                     "locator": paragraph["locator"], "origin": paragraph["origin"]}
+            for key in ("file", "start", "end", "locator"):
+                if key in declared:
+                    require(type(declared[key]) is type(item[key]) and declared[key] == item[key],
+                            f"supplied {key} disagrees with the indexed quote")
             if label is not None:
                 surface = entry[3] if len(entry) == 4 else label
                 require(nonempty(surface) and surface in quote, "copy the node surface from the raw quote")
                 item["surface"] = surface
             if len(quote) > 500:
                 diagnostics.warn(location, "consider a shorter unambiguous quote", object_id, source, pid)
+            if isinstance(values[number], dict) and (len(quote.strip()) < 3 or label is None and len(quote.strip()) < 12):
+                diagnostics.warn(location, "short quote needs context to identify the claim", object_id, source, pid)
             if item not in resolved:
                 resolved.append(item)
         except (Invalid, TypeError) as error:
@@ -126,7 +147,7 @@ def records(draft, key, diagnostics, with_id=True):
         yield i, item
 
 
-def relation_rules(draft, diagnostics):
+def relation_rules(draft, diagnostics, allowed=KINDS):
     rules = {name: {"from_kinds": kinds[0].split(), "to_kinds": kinds[1].split()}
              for name, kinds in RULES.items()}
     extra = draft.get("relation_defs", {})
@@ -140,7 +161,7 @@ def relation_rules(draft, diagnostics):
                     "provide a relation meaning")
             for key in ("from_kinds", "to_kinds"):
                 kinds = definition.get(key)
-                require(isinstance(kinds, list) and kinds and all(isinstance(kind, str) and kind in KINDS
+                require(isinstance(kinds, list) and kinds and all(isinstance(kind, str) and kind in allowed
                                                                  for kind in kinds), f"invalid {key}")
             rules[name] = definition
         except Invalid as error:
@@ -148,7 +169,7 @@ def relation_rules(draft, diagnostics):
     return rules
 
 
-def compile_graph(draft, index, diagnostics, previous=None):
+def compile_graph(draft, index, diagnostics, previous=None, modern=False, node_types=KINDS, summaries=False):
     require(isinstance(draft, dict), "candidate must be an object")
     case_id = index["case_id"]
     status = draft.get("status")
@@ -180,15 +201,15 @@ def compile_graph(draft, index, diagnostics, previous=None):
         object_id = item["id"]
         try:
             label, kind, scope = item.get("label"), item.get("kind"), item.get("scope")
-            require(nonempty(label) and kind in KINDS and scope in {"concept", "instance"},
+            require(nonempty(label) and kind in node_types and scope in {"concept", "instance"},
                     "provide label, known kind and concept or instance scope")
             refs = evidence_for(item.get("evidence"), positions, diagnostics, label, f"nodes/{i}/evidence", object_id)
             supported_sources = source_set(refs)
             require(len(supported_sources) == 1, "a local node must be grounded in exactly one article")
             source = next(iter(supported_sources))
             prefix = re.sub(r"[^A-Za-z0-9_.:-]", "-", source).lstrip("._:-")
-            require(prefix and object_id.lower().startswith(prefix.lower()) and len(object_id) > len(prefix)
-                    and object_id[len(prefix)] in "-._:", "local node ID must start with its source prefix and a separator")
+            require(modern or (prefix and object_id.lower().startswith(prefix.lower()) and len(object_id) > len(prefix)
+                    and object_id[len(prefix)] in "-._:"), "local node ID must start with its source prefix and a separator")
             names = item.get("aliases", [])
             require(isinstance(names, list) and all(nonempty(name) and
                                                     any(name in ref["quote"] for ref in refs) for name in names),
@@ -198,7 +219,7 @@ def compile_graph(draft, index, diagnostics, previous=None):
         except (Invalid, TypeError) as error:
             diagnostics.error(f"nodes/{i}", error, object_id)
 
-    rules = relation_rules(draft, diagnostics)
+    rules = relation_rules(draft, diagnostics, node_types)
     edges = {}
     for i, item in records(draft, "edges", diagnostics):
         object_id = item["id"]
@@ -216,10 +237,13 @@ def compile_graph(draft, index, diagnostics, previous=None):
             require(source_set(refs) == {source}, "edge evidence must come from its endpoint article")
             qualifiers = item.get("qualifiers", {})
             require(isinstance(qualifiers, dict), "qualifiers must be an object")
-            for value in qualifier_values(qualifiers):
-                require(any(value in ref["quote"] for ref in refs), f"qualifier has no verbatim evidence: {value!r}")
+            if not summaries or not item.get("_descriptive_condition"):
+                for value in qualifier_values(qualifiers):
+                    require(any(value in ref["quote"] for ref in refs), f"qualifier has no verbatim evidence: {value!r}")
             edges[object_id] = {**item, "source_id": source, "evidence": refs, "qualifiers": qualifiers,
                                 "local_from": start["id"], "local_to": end["id"]}
+            if summaries:
+                edges[object_id].pop("_descriptive_condition", None)
         except (Invalid, TypeError) as error:
             diagnostics.error(f"edges/{i}", error, object_id)
 
@@ -228,7 +252,9 @@ def compile_graph(draft, index, diagnostics, previous=None):
         left, right = item.get("left"), item.get("right")
         label = item.get("id") or f"{left}/{right}"
         try:
-            require(left in nodes and right in nodes and left != right, "alignment needs two different local nodes")
+            canonical = summaries and item.get("_canonical_alignment") and item.get("scope") == "within_paper"
+            require(left in nodes and right in nodes and (left != right or canonical),
+                    "alignment needs two local nodes or a verified within-paper canonical node")
             pair = frozenset((left, right))
             require(pair not in pairs, "duplicate alignment pair")
             pairs.add(pair)
@@ -256,6 +282,9 @@ def compile_graph(draft, index, diagnostics, previous=None):
                         require({ref["source_id"] for ref in refs if exact.search(ref["quote"])} == source_set(refs),
                                 f"both originals must contain the complete {field}")
             alignments.append({**item, "evidence": refs})
+            if summaries:
+                alignments[-1].pop("_implicit", None)
+                alignments[-1].pop("_canonical_alignment", None)
         except (Invalid, TypeError) as error:
             diagnostics.error(f"alignments/{i}", error, label)
 
@@ -293,7 +322,8 @@ def compile_graph(draft, index, diagnostics, previous=None):
     for _, members in sorted(groups.items()):
         members = sorted(members)
         prior_ids = [key for key in members if key in old_nodes]
-        winner = (prior_ids or members)[0]
+        preferred = [key for key in members if key in draft.get("_public_node_ids", [])] if modern else []
+        winner = (prior_ids or preferred or members)[0]
         local = nodes[winner]
         refs = [ref for key in members for ref in nodes[key]["evidence"]]
         row = {"id": winner, "label": local["label"], "kind": local["kind"], "scope": local["scope"],
@@ -370,7 +400,9 @@ def compile_graph(draft, index, diagnostics, previous=None):
             delta[f"retained_{name}_ids"] = sorted(old.keys() & new.keys())
             delta[f"added_{name}_ids"] = sorted(new.keys() - old.keys())
             delta[f"removed_{name}_ids"] = sorted(old.keys() - new.keys())
-            changed = sorted(key for key in old.keys() & new.keys() if old[key] != new[key])
+            changed = sorted(key for key in old.keys() & new.keys() if
+                             (semantic_row(name, old[key]) != semantic_row(name, new[key])
+                              if modern else old[key] != new[key]))
             delta[f"changed_{name}_ids"] = changed
             if changed and not all(any(key in item.get("target_ids", []) for item in changes) for key in changed):
                 diagnostics.warn("changes", f"Retained {name} IDs with changed content need an author explanation.")
@@ -382,6 +414,10 @@ def compile_graph(draft, index, diagnostics, previous=None):
     supported = sorted(covered)
     if status == "success" and (len(supported) < 2 or set(index["source_ids"]) != set(supported)):
         diagnostics.error("sources", "success requires meaningful edges from every registered article and at least two")
+    if modern:
+        usable = {source for source, info in sources.items() if info["paragraph_count"]}
+        if not usable or not usable <= covered.keys():
+            diagnostics.error("sources", "verified graphs require a substantive relation from each usable source")
     if status == "partial":
         for source in sources.keys() - covered.keys():
             diagnostics.warn("sources", "no verified relation is present in this draft", source_id=source)

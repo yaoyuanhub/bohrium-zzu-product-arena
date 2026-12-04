@@ -3,12 +3,13 @@ from collections import defaultdict, deque
 
 from common import Invalid, folded, json_bytes, nonempty
 from graph import DECISIONS, KINDS, POLARITIES, VOICES, records, require
+from protocol import ALIGN
 
 FILTERS = {"from", "to", "incident", "relation", "source_id", "voice", "polarity", "qualifiers"}
 CLAIM_MODES = {"own": ("voice", "own"), "secondary_report": ("voice", "cited"),
                "cited": ("voice", "cited"), "hypothesis": ("voice", "hypothesis"),
                "negative": ("polarity", "negated"), "affirmed": ("polarity", "affirmed"),
-               "uncertain": ("polarity", "uncertain")}
+               "uncertain": ("polarity", "uncertain"), "direct": ("claim_mode", "direct")}
 PARAMETERS = {
     "search_nodes": {"text", "node_type", "source_id"},
     "neighbors": {"node", "direction", "predicate", "source_id"},
@@ -40,6 +41,7 @@ def qualifiers_compatible(*edges):
 class QueryRunner:
     def __init__(self, graph):
         self.graph = graph
+        self.modern = "schema_version" in graph
         self.nodes = {item["id"]: item for item in graph["nodes"]}
         self.edges = {item["id"]: item for item in graph["edges"]}
         self.local = {}
@@ -83,13 +85,19 @@ class QueryRunner:
                 require(value in POLARITIES, f"unknown polarity: {value}")
 
     def parameters(self, item):
-        mode = item.get("mode")
+        mode = item.get("type", item.get("mode")) if self.modern else item.get("mode")
         require(isinstance(mode, str) and mode in PARAMETERS, f"unknown query mode: {mode}")
-        raw = {key: value for key, value in item.items() if key not in {"id", "question", "mode", "description", "notes"}}
+        meta_fields = {"id", "question", "mode", "description", "notes"}
+        if self.modern:
+            require(item.get("mode", mode) == mode, "query type and mode disagree")
+            meta_fields.add("type")
+        raw = {key: value for key, value in item.items() if key not in meta_fields}
         require(raw.keys() <= PARAMETERS[mode], "query contains parameters unsupported by its mode")
         args = dict(raw)
         for field in args.keys() - {"filter", "sources", "directed", "max_depth", "relations"}:
             require(nonempty(args[field]), f"{field} must be a nonempty string")
+        if self.modern and mode == "neighbors":
+            args.setdefault("direction", "both")
         for field in {"search_nodes": ("text",), "neighbors": ("node", "direction"),
                       "paths": ("from", "to"), "path2": ("from", "relations")}.get(mode, ()):
             require(field in args, f"missing {field}")
@@ -124,9 +132,12 @@ class QueryRunner:
         if "predicate" in args:
             require(args["predicate"] in self.graph["relation_defs"], "unknown predicate")
         if "decision" in args:
+            if self.modern:
+                args["decision"] = ALIGN.get(args["decision"], args["decision"])
             require(args["decision"] in DECISIONS, "unknown alignment decision")
         if "node_type" in args:
-            require(args["node_type"] in KINDS, "unknown node type")
+            possibilities = set(self.graph.get("node_types", KINDS))
+            require(args["node_type"] in possibilities, "unknown node type")
         return mode, args, {"mode": mode, **raw}
 
     def signature(self, mode, args):
@@ -228,11 +239,13 @@ class QueryRunner:
         elif mode == "find_relations":
             for edge in self.edges.values():
                 claim = CLAIM_MODES.get(args.get("claim_mode"))
-                if not allowed(edge) or claim and edge[claim[0]] != claim[1]:
+                if not allowed(edge) or claim and edge.get(claim[0]) != claim[1]:
                     continue
                 if "text" in args:
                     haystack = [edge["id"], edge["relation"], self.nodes[edge["from"]]["label"],
                                 self.nodes[edge["to"]]["label"], json_bytes(edge["qualifiers"]).decode()]
+                    if self.modern:
+                        haystack.extend(edge[key] for key in ("from", "to", "local_from", "local_to"))
                     if not any(folded(args["text"]) in folded(value) for value in haystack):
                         continue
                 edge_ids.add(edge["id"])
@@ -256,7 +269,7 @@ class QueryRunner:
         else:
             node = anchor(args["node"], "node") if "node" in args else None
             decisions = [entry for entry in self.graph["alignments"]
-                         if ("decision" not in args or entry["decision"] == args["decision"])
+                         if ("decision" not in args or ALIGN.get(entry["decision"], entry["decision"]) == args["decision"])
                          and ("node" not in args or node in {entry["left_canonical"], entry["right_canonical"]})]
             result_data["alignments"] = decisions
             node_ids.update(entry[key] for entry in decisions for key in ("left_canonical", "right_canonical"))
@@ -284,9 +297,15 @@ class QueryRunner:
                "subgraph": {"nodes": [self.nodes[key] for key in ordered_nodes],
                             "edges": [self.edges[key] for key in ordered_edges]},
                "scope": source or sorted(self.graph["sources"]), "limitations": limitations, **result_data}
+        if self.modern:
+            matches = (result_data.get("paths", []) if mode in {"paths", "path2"} else
+                       ordered_nodes if mode in {"search_nodes", "alignment"} or ambiguities else ordered_edges)
+            row.update({"type": mode, "matches": matches, "uncertainty": limitations})
         return row, self.signature(mode, args)
 
     def paths(self, start, finish, args, allowed):
+        if self.modern and start == finish:
+            return [{"node_ids": [start], "edge_ids": []}], False
         queue = deque([([start], [])])
         found, visits = [], 0
         while queue:
@@ -340,10 +359,56 @@ class QueryRunner:
         return found
 
 
+def read_responses(values, rows, status, diagnostics):
+    answers, mapped = [], set()
+    for number, item in records({"responses": values}, "responses", diagnostics, False):
+        question, answer, linked = item.get("question"), item.get("answer"), item.get("query_ids")
+        try:
+            require(nonempty(question) and nonempty(answer), "response needs its original question and a written answer")
+            origin = item.get("original_question", question)
+            require(nonempty(origin), "original_question must refer to task wording")
+            require(folded(origin) not in mapped, "one response is required per original question")
+            require(isinstance(linked, list) and all(nonempty(key) and key in rows for key in linked)
+                    and len(set(linked)) == len(linked), "query_ids must refer to actual executed queries")
+            require(linked or status == "partial", "a complete answer needs an executed query")
+            require(answer.strip() not in rows and not all(key == answer.strip() for key in linked or [""]),
+                    "an ID is not a scientific answer")
+            mapped.add(folded(origin))
+            answers.append(item)
+        except (Invalid, TypeError) as error:
+            diagnostics.error(f"responses/{number}", error, item.get("id"))
+    return answers, mapped
+
+
 def execute_all(graph, draft, questions, diagnostics):
     runner = QueryRunner(graph)
     rows, signatures = {}, set()
-    for number, item in records(draft, "queries", diagnostics):
+    planned = list(records(draft, "queries", diagnostics))
+    if runner.modern:
+        for number, item in planned:
+            try:
+                require(nonempty(item.get("question")), "query needs a readable question")
+                mode, args, _ = runner.parameters(item)
+                signature = runner.signature(mode, args)
+                require(signature not in signatures, "duplicate effective query expression")
+                signatures.add(signature)
+            except (Invalid, TypeError) as error:
+                diagnostics.error(f"queries/{number}", error, item["id"])
+        if len(signatures) < 3:
+            diagnostics.error("queries", "a verified graph needs at least three distinct executed queries")
+        known_ids = {item["id"]: item for _, item in planned}
+        answers, mapped = read_responses(draft.get("responses", []), known_ids, graph["status"], diagnostics)
+        missing = [question for question in questions if folded(question) not in mapped]
+        if graph["status"] == "success" and "responses" in draft:
+            if missing or not answers:
+                diagnostics.error("responses", f"original questions missing written answers: {missing}")
+            if len({key for answer in answers for key in answer["query_ids"]}) < 3:
+                diagnostics.error("responses", "at least three distinct executions must support the original answers")
+        if diagnostics.errors:
+            return ({"case_id": graph["case_id"], "queries": []},
+                    {"case_id": graph["case_id"], "responses": [], "unanswered_questions": questions})
+        signatures.clear()
+    for number, item in planned:
         try:
             row, signature = runner.execute(item)
             if signature in signatures:
@@ -353,25 +418,10 @@ def execute_all(graph, draft, questions, diagnostics):
         except (Invalid, TypeError) as error:
             diagnostics.error(f"queries/{number}", error, item["id"])
 
-    mapped, answers = set(), []
-    for number, item in records(draft, "responses", diagnostics, False):
-        question, answer, linked = item.get("question"), item.get("answer"), item.get("query_ids")
-        try:
-            require(nonempty(question) and nonempty(answer), "response needs its original question and a written answer")
-            origin = item.get("original_question", question)
-            require(nonempty(origin), "original_question must refer to task wording")
-            require(folded(origin) not in mapped, "one response is required per original question")
-            require(isinstance(linked, list) and all(nonempty(key) and key in rows for key in linked)
-                    and len(set(linked)) == len(linked), "query_ids must refer to actual executed queries")
-            require(linked or graph["status"] == "partial", "a complete answer needs an executed query")
-            require(answer.strip() not in rows and not all(key == answer.strip() for key in linked or [""]),
-                    "an ID is not a scientific answer")
-            mapped.add(folded(origin))
-            answers.append(item)
-        except (Invalid, TypeError) as error:
-            diagnostics.error(f"responses/{number}", error, item.get("id"))
-    missing = [question for question in questions if folded(question) not in mapped]
-    if graph["status"] == "success":
+    if not runner.modern:
+        answers, mapped = read_responses(draft.get("responses", []), rows, graph["status"], diagnostics)
+        missing = [question for question in questions if folded(question) not in mapped]
+    if graph["status"] == "success" and not runner.modern:
         if len(signatures) < 3:
             diagnostics.error("queries", "success needs at least three distinct executed query expressions")
         if missing or not answers:
@@ -379,7 +429,7 @@ def execute_all(graph, draft, questions, diagnostics):
         used = {key for answer in answers for key in answer["query_ids"]}
         if len(used) < 3:
             diagnostics.error("responses", "at least three distinct executions must support the original answers")
-    elif missing:
+    elif graph["status"] == "partial" and missing:
         diagnostics.warn("responses", f"partial draft has yet to answer: {missing}")
     for row in rows.values():
         attached = [answer for answer in answers if row["id"] in answer["query_ids"]]
