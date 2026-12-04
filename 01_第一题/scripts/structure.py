@@ -3,7 +3,17 @@ from collections import Counter
 from statistics import median
 import re
 
-CAPTION = re.compile(r"^\s*(?P<kind>table|tab\.|fig(?:ure)?\.?|[图表])\s*(?P<num>[A-Z]?\d+(?:[.-]\d+)*|[IVXLC]+)\b", re.I)
+OBJECT_REF = re.compile(r"(?<![\w])(?P<kind>table|tab\.|fig(?:ure)?\.?)\s+(?P<num>[A-Z][.-]?\d+(?:[.-]\d+)*|\d+(?:[.-]\d+)*|[IVXLCDM]+)(?![\w])|(?P<cn>[图表])\s*(?P<cnum>[A-Z]?[.-]?\d+(?:[.-]\d+)*|[IVXLCDM]+)", re.I)
+PREDICATE = re.compile(r"^\s*(?:shows?|compares?|summari[sz]es?|lists?|presents?|illustrates?|reports?|describes?|depicts?|显示|给出|列出|对比|所示|中|为)\b|^\s*(?:显示|给出|列出|对比|所示|中|为)", re.I)
+CONTINUED = re.compile(r"\bcontinued\b|\bcont\.|续", re.I)
+FOOTNOTE = re.compile(r"^\s*(?:Note[s]?[:.]|注[:：]|[*†‡])", re.I)
+
+
+def object_parts(match):
+    kind = match["kind"] or match["cn"]
+    return ("table" if kind.casefold() in {"table", "tab.", "表"} else "figure",
+            (match["num"] or match["cnum"]).upper())
+
 SECTION = re.compile(r"^(?:(?:\d+(?:\.\d+)*\.?|[IVXLC]+\.)\s+\S|第[一二三四五六七八九十\d]+[章节])")
 HEADING = re.compile(r"^(abstract|摘要|references|bibliography|参考文献|acknowledg[e]?ments?|appendix(?:\s+[A-Z])?)\s*[:：]?$", re.I)
 
@@ -64,86 +74,210 @@ def ruled_tables(page, lines):
         cells = []
         for r, row in enumerate(table.rows):
             for c, b in enumerate(row.cells):
-                if b is not None:
-                    cells.append(formatted_cell(r+1, c+1, b, values[r][c] or "", lines,
-                        1+sum(b[1]+1 < y < b[3]-1 for y in ys),
-                        1+sum(b[0]+1 < x < b[2]-1 for x in xs)))
-        tables.append(dict(box=list(table.bbox), method="ruled_grid", cells=cells))
+                original = values[r][c] or ""
+                if b is None:
+                    cells.append(dict(row=r+1, col=c+1, box=None, text="", rowspan=1,
+                                      colspan=1, line_ids=[], state="merged"))
+                    continue
+                clipped = page.get_textbox(b)
+                cell = formatted_cell(r+1, c+1, b, clipped.strip() or original, lines,
+                    1+sum(b[1]+1 < y < b[3]-1 for y in ys),
+                    1+sum(b[0]+1 < x < b[2]-1 for x in xs))
+                if " ".join(clipped.split()) != " ".join(original.split()):
+                    cell.update(grid_text=original, clip_text=clipped, review=True)
+                cells.append(cell)
+        narrow = {col for col in range(1, table.col_count + 1) if all(
+            cell["box"] and not cell["text"] and cell["box"][2]-cell["box"][0] < 2.25
+            for cell in cells if cell["col"] == col)}
+        headers = table.header
+        if headers and headers.external:
+            proposed = [formatted_cell(0,col,b,name,lines) for col,(b,name) in
+                        enumerate(zip(headers.cells,headers.names),1) if b and name]
+            rejected_roles = {"figure_caption","table_caption","heading","heading_candidate"}
+            roof = {line["id"] for line in lines if line["role"] in rejected_roles}
+            if len(proposed)>=2 and all(cell["line_ids"] and not roof.intersection(cell["line_ids"]) for cell in proposed):
+                cells.extend(dict(cell,header_candidate=True) for cell in proposed)
+        tables.append(dict(box=list(table.bbox), method="ruled_grid", cells=cells,
+                           narrow_columns=sorted(narrow), column_bounds=xs))
+    tables.extend(single_band_grids(page,lines,tables))
     return tables
 
 
-def band_tables(page, lines, existing):
-    """Recover alignment for captioned tables bounded by wide horizontal rules."""
-    rules = horizontal_rules(page)
-    result = []
-    for cap in lines:
-        if cap["role"] != "table_caption":
+def single_band_grids(page,lines,existing):
+    """Recover one-row ruled grids omitted by some find_tables versions."""
+    groups = {}
+    segments = []
+    for drawing in page.get_drawings():
+        for item in drawing["items"]:
+            if item[0]=="l":
+                segments.append(item[1:3])
+            elif item[0]=="re":
+                r = item[1]
+                segments.extend(((r.tl,r.tr),(r.tr,r.br),(r.br,r.bl),(r.bl,r.tl)))
+    vertical = []
+    for a,b in segments:
+        if abs(a.y-b.y)<.75 and abs(a.x-b.x)>40:
+            edge = tuple(round(x,1) for x in sorted((a.x,b.x)))
+            groups.setdefault(edge,set()).add(round(a.y,1))
+        elif abs(a.x-b.x)<.75 and abs(a.y-b.y)>8:
+            vertical.append((a.x,min(a.y,b.y),max(a.y,b.y)))
+    candidates = []
+    for (left,right), edges in groups.items():
+        if len(edges)!=2:
             continue
-        start = cap["box"][1]
-        near = [r for r in rules if start <= r[1] <= start+85 and r[0]-45 <= cap["box"][0] <= r[2]]
-        if not near:
+        top,bottom = sorted(edges)
+        if bottom-top>100:
             continue
-        top = min(near, key=lambda r: (r[1], r[0]-r[2]))
-        peers = sorted(r[1] for r in rules if abs(r[0]-top[0]) < 4 and abs(r[2]-top[2]) < 4 and r[1] >= top[1])
-        bottom = peers[0]
-        for y in peers[1:]:
-            if y-bottom > 125:
-                break
-            bottom = y
-        box = [top[0]-2, top[1]-1, top[2]+2, bottom+1]
-        if bottom-top[1] < 12 or any(contains_center(t["box"],box) for t in existing+result):
+        box = [left,top,right,bottom]
+        if any(contains_center(t["box"],box) for t in existing):
             continue
-        rows = near_rows([ln for ln in lines if contains_center(box, ln["box"])])
-        # Prefer recurrent multi-cell rows; short parent headers are allowed.
-        counts = Counter(len(r) for r in rows if len(r) >= 2)
-        if not counts:
+        xs = sorted({round(x,1) for x,y0,y1 in vertical if left-1<=x<=right+1
+                     and abs(y0-top)<2 and abs(y1-bottom)<2})
+        if len(xs)<3 or abs(xs[0]-left)>2 or abs(xs[-1]-right)>2:
             continue
-        ncols, freq = counts.most_common(1)[0]
-        if freq < 2:
-            continue
-        guides = [median((row[c]["box"][0]+row[c]["box"][2])/2 for row in rows if len(row)==ncols)
-                  for c in range(ncols)]
         cells = []
-        for r, row in enumerate(rows, 1):
-            assigned = {}
-            for ln in row:
-                mid = (ln["box"][0]+ln["box"][2])/2
-                c = min(range(ncols), key=lambda i:abs(guides[i]-mid))
-                assigned.setdefault(c, []).append(ln)
-            for c, group in assigned.items():
-                b = union([ln["box"] for ln in group])
-                cells.append(formatted_cell(r,c+1,b," ".join(ln["text"] for ln in group),group))
-        header_end=next((y for y in peers if y>top[1]+4),None)
-        if header_end and header_end<bottom:
-            for cell in cells:
-                b=cell["box"]
-                if b[3]>header_end+1:
-                    continue
-                cell["header_candidate"]=True
-                # A short underline provides the horizontal extent of a parent header.
-                marks=[r for r in rules if b[3]-2<=r[1]<=b[3]+6 and
-                       r[0]<=0.5*(b[0]+b[2])<=r[2] and r[2]-r[0]<0.85*(box[2]-box[0])]
-                if marks:
-                    a,_,z=min(marks,key=lambda r:r[2]-r[0])
-                    cols=[i+1 for i,g in enumerate(guides) if a<=g<=z]
-                    if cols:
-                        cell.update(col=cols[0],colspan=len(cols))
-        result.append(dict(box=box, cells=cells, method="aligned_text_review_headers",
-                           caption_id=cap["id"], number=cap.get("number"),
-                           limitation="Inferred columns. Inspect visual parent headers, empty and merged cells."))
+        for i,(x0,x1) in enumerate(zip(xs,xs[1:]),1):
+            cell = [x0,top,x1,bottom]
+            cells.append(formatted_cell(1,i,cell,page.get_textbox(cell).strip(),lines))
+        if sum(bool(cell["text"]) for cell in cells)<2:
+            continue
+        candidates.append(dict(box=box,method="ruled_grid",cells=cells,column_bounds=xs,
+                               narrow_columns=[],review=True))
+    return candidates
+
+
+def word_rows(page):
+    bands = []
+    for word in sorted(page.get_text("words"), key=lambda w: ((w[1]+w[3])/2, w[0])):
+        box, text = list(word[:4]), word[4]
+        mid = (box[1]+box[3])/2
+        if not bands or mid-bands[-1][0] > max(2, (box[3]-box[1])/3):
+            bands.append((mid, []))
+        bands[-1][1].append((box, text))
+    result = []
+    for y, words in bands:
+        cells = []
+        for box, text in sorted(words):
+            if cells and box[0]-cells[-1][0][2] <= max(9, .85*(box[3]-box[1])):
+                prev_box, prev = cells.pop()
+                cells.append((union([prev_box, box]), prev+" "+text))
+            else:
+                cells.append((box, text))
+        result.append((y, cells))
     return result
 
 
-def tag_lines(lines):
-    sizes = [ln["size"] for ln in lines if ln.get("size")]
+def band_tables(page, lines, existing):
+    """Recover captioned open tables from recurrent word coordinates and numeric fields."""
+    from values import measurement
+
+    captions = [line for line in lines if line["role"]=="table_caption"]
+    if not captions:
+        return []
+    rows, rules = word_rows(page), horizontal_rules(page)
+    results = []
+    for cap in captions:
+        if any(t["box"][0]-35 <= cap["box"][0] <= t["box"][2] and
+               abs(cap["box"][3]-t["box"][1]) < 50 for t in existing):
+            continue
+        nearby = [rule for rule in rules if cap["box"][3]-3 <= rule[1] <= cap["box"][3]+38
+                  and rule[0]-24 <= cap["box"][0] < rule[2]]
+        rule = min(nearby, key=lambda rule: rule[1]) if nearby else None
+        x0 = rule[0]-2 if rule else cap["box"][0]-22
+        x1 = rule[2]+2 if rule else page.rect.width
+        candidates = [(y, [(box, text) for box, text in row if x0 <= box[0] < x1])
+                      for y, row in rows if y > cap["box"][3] and y <= cap["box"][3]+310]
+        if not candidates or candidates[0][0]-cap["box"][3] > 38:
+            continue
+        top, first = candidates[0]
+        if not 2 <= len(first) <= 16:
+            continue
+        def is_number(text):
+            return measurement(text)["kind"] not in {"unparsed","blank","missing"}
+
+        has_headers = all(re.search(r"[^\W\d_]", text) and not is_number(text) for _, text in first)
+        if not has_headers and (not CONTINUED.search(cap["text"]) or
+                                not any(is_number(text) for _, text in first[1:])):
+            continue
+        starts = [box[0] for box, _ in first]
+        boundaries = [(a[0][2]+b[0][0])/2 for a,b in zip(first,first[1:])]
+        if not all(a<b for a,b in zip(boundaries,boundaries[1:])):
+            continue
+        def map_row(row):
+            result = {}
+            for box, text in row:
+                col = sum(box[0] >= boundary for boundary in boundaries) + 1
+                if col in result or (col < len(first) and box[2] > starts[col]+3):
+                    return {}
+                result[col] = (box, text)
+            return result
+
+        cells = [dict(formatted_cell(1, col, box, text, lines), header_candidate=True)
+                 for col, (box, text) in enumerate(first, 1)] if has_headers else []
+        sequence = candidates[1:] if has_headers else candidates
+        last_y = top
+        if has_headers and sequence:
+            units = map_row(sequence[0][1])
+            if units and sequence[0][0]-top <= 24 and all(
+                    re.fullmatch(r"\([^()]+\)", text) for _,text in units.values()):
+                for col, (box, text) in units.items():
+                    cell = cells[col-1]
+                    cell.update(text=cell["text"]+"\n"+text, box=union([cell["box"],box]),
+                                unit_line_ids=[line["id"] for line in lines if contains_center(box,line["box"])])
+                last_y = sequence[0][0]
+                sequence = sequence[1:]
+        data, seen_numeric = [], set()
+        for y, row in sequence:
+            if y-last_y > 34 or not row or FOOTNOTE.match(row[0][1]):
+                break
+            mapped = map_row(row)
+            numeric = {col for col, (_, text) in mapped.items() if col>1 and is_number(text)}
+            missing = any(col>1 and measurement(text)["kind"]=="missing" for col, (_, text) in mapped.items())
+            if 1 not in mapped or (not numeric and not missing):
+                break
+            if abs(mapped[1][0][0]-starts[0]) > 12:
+                break
+            data.append(mapped)
+            seen_numeric.update(numeric)
+            last_y = y
+        if len(data) < 2 or not seen_numeric:
+            continue
+        for row_number, row in enumerate(data, 2 if has_headers else 1):
+            for col in range(1, len(first)+1):
+                if col in row:
+                    box, text = row[col]
+                    cells.append(formatted_cell(row_number,col,box,text,lines))
+                else:
+                    cells.append(dict(row=row_number,col=col,box=None,text="",rowspan=1,colspan=1,
+                                      line_ids=[],state="blank"))
+        bounds = union([cell["box"] for cell in cells if cell["box"]])
+        if any(contains_center(t["box"],bounds) or contains_center(bounds,t["box"]) for t in existing+results):
+            continue
+        # Compare recurrent left edges of data columns. The outer right edge may
+        # move when the last value or unit is longer on the following page.
+        guides = [median([row[col][0][0] for row in data if col in row] or [starts[col-1]])
+                  for col in range(1,len(first)+1)]
+        supported = all(sum(col in row and abs(row[col][0][0]-guides[col-1]) <= 8 for row in data)
+                        >= 2 for col in range(1,len(first)+1))
+        results.append(dict(box=bounds,cells=cells,method="aligned_words_candidate",caption_id=cap["id"],
+                            number=cap["number"],has_header=has_headers,
+                            column_bounds=guides,alignment_verified=supported,review=True))
+    return results
+
+def tag_lines(lines, page_height=None):
+    sizes = [ln["size"] for ln in lines if ln.get("size") and
+             (not page_height or .075 < (ln["box"][1] + ln["box"][3]) / (2 * page_height) < .92)]
     body = median(sizes) if sizes else 10
     for ln in lines:
         s = ln["text"].strip()
-        caption = CAPTION.match(s)
+        caption = OBJECT_REF.match(s)
         role = "text"
-        if caption:
-            role = "table_caption" if caption["kind"].lower() in ("table","tab.","表") else "figure_caption"
-            ln["number"] = caption["num"]
+        if caption and not PREDICATE.match(s[caption.end():]):
+            kind, number = object_parts(caption)
+            role = kind + "_caption"
+            ln["number"] = number
+        elif FOOTNOTE.match(s):
+            role = "footnote_candidate"
         elif HEADING.match(s) or (len(s)<110 and SECTION.match(s) and (ln.get("bold") or ln.get("size",0)>=body)):
             role = "heading"
         elif re.search(r"[=∑∫√≈≤≥∂∝]",s) or re.match(r"^\(\s*\d+[a-z]?\s*\)$",s):
@@ -151,6 +285,18 @@ def tag_lines(lines):
         elif len(s)<120 and ln.get("size",0)>body*1.22:
             role = "heading_candidate"
         ln["role"] = role
+    # TeX commonly emits the section number and heading as two source lines.
+    for a,b in zip(lines,lines[1:]):
+        number = re.fullmatch(r"\d+(?:\.\d+)*\.?",a["text"].strip())
+        if (not number or a["role"]!="text" or b["role"] not in {"text","heading_candidate"}
+                or not a.get("bold") or not b.get("bold") or a["block"]!=b["block"]
+                or not re.search(r"[^\W\d_]",b["text"]) or len(b["text"])>105):
+            continue
+        xgap = b["box"][0]-a["box"][2]
+        if abs(a["box"][1]-b["box"][1])<=2 and 0<=xgap<=3*a["size"]:
+            a.update(role="heading_number", heading_for=b["id"])
+            b.update(role="heading", section_number=number[0].rstrip("."),
+                     number_source=a["id"], section_box=union([a["box"],b["box"]]))
 
 
 def decorate_tables(tables, lines, page_id):
@@ -158,21 +304,38 @@ def decorate_tables(tables, lines, page_id):
     for i,t in enumerate(tables,1):
         t["id"] = f"{page_id}-t{i}"
         x0,y0,x1,y1 = t["box"]
-        nearby = [ln for ln in caps if ln["box"][0]<x1 and ln["box"][2]>x0
-                  and min(abs(ln["box"][3]-y0),abs(ln["box"][1]-y1))<90]
-        if nearby:
-            cap = min(nearby,key=lambda ln:min(abs(ln["box"][3]-y0),abs(ln["box"][1]-y1)))
-            t.update(caption_id=cap["id"],number=cap["number"],caption=cap["text"])
+        from values import header_cells, logical_rows
+
+        t["ordinal"] = i
+        def gap(line):
+            return min(abs(line["box"][3]-y0), abs(line["box"][1]-y1))
+
+        nearby = sorted([ln for ln in caps if gap(ln) <= 85 and
+                         min(x1, ln["box"][2])-max(x0, ln["box"][0]) >=
+                         .35*min(x1-x0, ln["box"][2]-ln["box"][0])], key=gap)
+        explicit = next((ln for ln in caps if ln["id"] == t.get("caption_id")), None)
+        if explicit or (nearby and (len(nearby)==1 or gap(nearby[1])-gap(nearby[0]) >= 12)):
+            cap = explicit or nearby[0]
+            t.update(caption_id=cap["id"], number=cap["number"], caption=cap["text"],
+                     continuation_marker=bool(CONTINUED.search(cap["text"])))
+        elif nearby:
+            t["caption_review"] = [{"id": ln["id"], "gap": gap(ln)} for ln in nearby]
+        t["footnotes"] = [ln["id"] for ln in lines if ln["role"]=="footnote_candidate"
+                          and 0 <= ln["box"][1]-y1 <= 30 and x0-5 <= ln["box"][0] <= x1]
         for cell in t["cells"]:
             cell["id"] = f'{t["id"]}-r{cell["row"]}c{cell["col"]}'
-        headers=[c for c in t["cells"] if c.get("header_candidate") or
-                 (t["method"]=="ruled_grid" and c["row"]==1)]
-        first_col={c["row"]:c for c in t["cells"] if c["col"]==1}
+            if cell.get("unit_line_ids"):
+                cell["unit_anchor"] = cell["unit_line_ids"][0]
+        headers = header_cells(t)
+        first_col = {c["row"]: c for c in t["cells"] if c["col"]==1}
         for c in t["cells"]:
-            c["column_headers"]=[h["id"] for h in headers if h["row"]<c["row"] and
-                                 h["col"]<=c["col"]<h["col"]+h["colspan"]]
+            c["column_headers"] = [h["id"] for h in headers if h["row"]<c["row"] and
+                                   h["col"]<=c["col"]<h["col"]+h["colspan"]]
             if c["col"]>1 and c["row"] in first_col:
-                c["row_label"]=first_col[c["row"]]["id"]
+                c["row_label"] = first_col[c["row"]]["id"]
+            if c["col"] in t.get("narrow_columns", []):
+                c["state"] = "rule_artifact"
+        logical_rows(t, lines)
         for ln in lines:
-            if contains_center(t["box"], ln["box"]):
+            if ln["role"] not in {"table_caption", "footnote_candidate"} and contains_center(t["box"], ln["box"]):
                 ln["role"] = "table_text"

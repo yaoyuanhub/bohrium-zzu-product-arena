@@ -2,11 +2,35 @@
 import re
 from structure import union
 
+SUP = str.maketrans("0123456789+-=()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾")
+SUB = str.maketrans("0123456789+-=()", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎")
+HAN = r"[\u3400-\u9fff\uf900-\ufaff]"
+
+
+def script_display(line):
+    spans = line.get("spans", [])
+    if line.get("direction", [1,0])[0] < .95:
+        return
+    for prior, span in zip(spans,spans[1:]):
+        delta = span["baseline"]-prior["baseline"]
+        gap = span["box"][0]-prior["box"][2]
+        raw = span.get("display_text",span["text"])
+        if (not re.fullmatch(r"[0-9+\-=()]+",raw) or
+                not re.search(r"[\w)\]]$", prior["text"]) or span["size"]>.88*prior["size"] or
+                abs(delta)<.14*prior["size"] or not -.3*prior["size"]<=gap<=.45*prior["size"]):
+            continue
+        span.update(display_text=raw.translate(SUB if delta>0 else SUP),
+                    position="subscript" if delta>0 else "superscript",
+                    method="adjacent smaller glyphs at shifted baseline")
+    if any("display_text" in span for span in spans):
+        line["display_text"] = "".join(span.get("display_text",span["text"]) for span in spans)
+
 
 def structure_page(page):
     lines=page["lines"]
     paragraphs=[]
     for ln in lines:
+        script_display(ln)
         b=ln["box"]
         same=False
         if paragraphs:
@@ -14,17 +38,27 @@ def structure_page(page):
             a=prev["box"]
             same=(ln["role"]==prev["role"]=="text" and ln.get("block") is not None
                   and ln.get("block")==prev.get("block") and b and a
+                  and ln.get("block_line",0)==prev.get("block_line",0)+1
+                  and ln.get("column")==prev.get("column") and ln.get("direction")==prev.get("direction")
                   and b[1]>=a[1]-1 and b[1]-a[3]<max(8,ln.get("size",10))
                   and abs(b[0]-a[0])<30 and b[0]<a[2])
+        shown = ln.get("display_text",ln["text"]).strip()
         if same:
             group=paragraphs[-1]
+            prior = group["display_text"]
+            join = "" if prior.endswith(("-","‐","\u00ad")) or (re.search(HAN+"$",prior) and
+                    re.match(HAN,shown)) else " "
+            start = len(prior)+len(join)
+            group["display_text"] += join+shown
+            group["members"].append(dict(line_id=ln["id"],box=b,start=start,end=start+len(shown),method=ln["source"]))
             group["line_ids"].append(ln["id"])
             group["text"]+="\n"+ln["text"]
             group["box"]=union([group["box"],b])
             group["last"]=ln
         else:
             paragraphs.append(dict(id=f'{page["id"]}-b{len(paragraphs)+1}',role=ln["role"],
-                box=b,line_ids=[ln["id"]],text=ln["text"],last=ln))
+                box=b,line_ids=[ln["id"]],text=ln["text"],display_text=shown,last=ln,
+                members=[dict(line_id=ln["id"],box=b,start=0,end=len(shown),method=ln["source"])]))
     for group in paragraphs:
         del group["last"]
     page["blocks"]=paragraphs
@@ -34,17 +68,8 @@ def structure_page(page):
         if ln["role"]!="formula_candidate" or ln in labels or not ln["box"]:
             continue
         spans=ln.get("spans",[])
-        base=max(spans,key=lambda s:(s["size"],len(s["text"]))) if spans else None
-        tokens=[]
-        for span in spans:
-            offset=span["baseline"]-base["baseline"]
-            position="baseline"
-            if span["superscript"] or (span["size"]<0.91*base["size"] and offset < -1):
-                position="superscript"
-            elif span["size"]<0.91*base["size"] and offset>1:
-                position="subscript"
-            tokens.append(dict(text=span.get("display_text",span["text"]),raw=span["text"],
-                               position=position,box=span["box"]))
+        tokens=[{**span,"raw":span["text"],"position":span.get("position","unconfirmed"
+                  if span["superscript"] else "baseline")} for span in spans]
         x0,y0,x1,y1=ln["box"]
         near=[l for l in labels if l["box"][0]>=x1 and
               abs((l["box"][1]+l["box"][3]-y0-y1)/2)<max(7,(y1-y0)*.7)]
@@ -55,13 +80,23 @@ def structure_page(page):
             label=min(near,key=lambda l:l["box"][0])
             number,label_id=label["text"],label["id"]
         formulae.append(dict(id=f'{page["id"]}-eq{len(formulae)+1}',line_id=ln["id"],box=ln["box"],
-                             raw=ln["text"],tokens=tokens,number_candidate=number,number_source=label_id))
+                             raw=ln["text"],display_text=ln.get("display_text",ln["text"]),tokens=tokens,
+                             review=True,number_candidate=number,number_source=label_id))
     page["equations"]=formulae
     captions=[ln for ln in lines if ln["role"]=="figure_caption" and ln["box"]]
-    for img in page["images"]:
-        x0,y0,x1,y1=img["box"]
-        matches=[ln for ln in captions if ln["box"][0]<x1 and ln["box"][2]>x0
-                 and min(abs(ln["box"][1]-y1),abs(ln["box"][3]-y0))<80]
-        if matches:
-            nearest=min(matches,key=lambda ln:min(abs(ln["box"][1]-y1),abs(ln["box"][3]-y0)))
-            img["caption_candidate"]=nearest["id"]
+    for caption in captions:
+        a=caption["box"]
+        candidates=[]
+        for img in page["images"]:
+            x0,y0,x1,y1=img["box"]
+            if (x1-x0)*(y1-y0)>.85*page["width"]*page["height"]:
+                continue
+            overlap=min(a[2],x1)-max(a[0],x0)
+            gap=min(abs(a[1]-y1),abs(a[3]-y0))
+            if overlap>=.35*min(a[2]-a[0],x1-x0) and gap<=max(85,.13*page["height"]):
+                candidates.append((gap,img["id"]))
+        candidates.sort()
+        if candidates:
+            caption["figure_regions"]=[{"id":key,"gap":gap,"review":len(candidates)>1 and
+                                         candidates[1][0]-candidates[0][0]<12}
+                                        for gap,key in candidates if gap-candidates[0][0]<12]

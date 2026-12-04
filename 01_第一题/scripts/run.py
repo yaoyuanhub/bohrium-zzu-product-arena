@@ -1,18 +1,20 @@
 """CLI for evidence extraction, source rendering and case-specific finalization."""
 import argparse
-from collections import defaultdict
 import hashlib
 import json
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 import os
-import re
+import shutil
 import subprocess
 import sys
 import time
 
+from assemble import propose
 from contract import empty_fields, finalize, read, schema_for, write
-from elements import structure_page
+from values import query
 from pages import available_ocr, fallback_page, fitz, native_page, poppler_pages
+from reflow import document_views, passage_matches
 
 VERSION="1.0.0"
 
@@ -23,6 +25,22 @@ def digest(path):
         for data in iter(lambda:f.read(1024*1024),b""):
             h.update(data)
     return h.hexdigest()
+
+
+def dependency_versions():
+    versions = {}
+    for name in ("PyMuPDF","pypdf"):
+        try:
+            versions[name] = version(name)
+        except PackageNotFoundError:
+            versions[name] = None
+    exe = shutil.which("pdftotext")
+    if exe:
+        try:
+            versions["pdftotext"] = digest(Path(exe))
+        except OSError:
+            versions["pdftotext"] = str(exe)
+    return versions
 
 
 def wanted_pages(expr,n):
@@ -37,55 +55,6 @@ def wanted_pages(expr,n):
             raise ValueError(f"page range {item} outside 1..{n}")
         wanted.update(range(lo,hi+1))
     return sorted(wanted)
-
-
-def assemble_document(doc,out):
-    pages=[read(out/item["file"]) for item in doc["pages"]]
-    patterns=defaultdict(set)
-    for page in pages:
-        for line in page["lines"]:
-            if not line.get("box"):
-                continue
-            y=(line["box"][1]+line["box"][3])/2/page["height"]
-            if y<.075 or y>.93:
-                txt=re.sub(r"\d+","#",line["text"].strip())
-                patterns[(txt,y<.075)].add(page["page"])
-    headings=[]
-    markdown=[]
-    prev=None
-    links=[]
-    for page in pages:
-        markdown.append(f'\n## {doc["path"]} | physical page {page["page"]}\n')
-        for ln in page["lines"]:
-            b=ln.get("box")
-            role=ln["role"]
-            if b:
-                y=(b[1]+b[3])/2/page["height"]
-                key=(re.sub(r"\d+","#",ln["text"].strip()),y<.075)
-                if (y<.075 or y>.93) and len(patterns[key])>=2:
-                    role="running_header" if y<.075 else "running_footer"
-            if role in ("heading","heading_candidate"):
-                headings.append({"text":ln["text"],"source":ln["id"],"role":role})
-            markdown.append(f'[{ln["id"]} | {role}] {ln.get("display_text",ln["text"])}')
-        for t in page["tables"]:
-            if prev and page["page"]==prev["page"]+1 and t.get("number") and t.get("number")==prev.get("number"):
-                c=t.get("caption","")
-                headers={cell["col"]:cell["text"] for cell in t["cells"] if cell["row"]==1}
-                geometry=[round((cell["box"][0]-t["box"][0])/max(1,t["box"][2]-t["box"][0]),2)
-                          for cell in t["cells"] if cell["row"]==1]
-                aligned=len(geometry)==len(prev["geometry"]) and all(abs(x-y)<0.04 for x,y in zip(geometry,prev["geometry"]))
-                if re.search(r"continu|续",c,re.I) and headers==prev["headers"] and headers and aligned:
-                    links.append({"previous":prev["id"],"continued_by":t["id"],"headers":headers})
-            prev=dict(id=t["id"],page=page["page"],number=t.get("number"),
-                      geometry=[round((c["box"][0]-t["box"][0])/max(1,t["box"][2]-t["box"][0]),2)
-                                for c in t["cells"] if c["row"]==1],
-                      headers={c["col"]:c["text"] for c in t["cells"] if c["row"]==1})
-    doc["headings"]=headings
-    doc["table_continuations"]=links
-    file=out/"evidence"/doc["id"]/"reading.md"
-    file.parent.mkdir(parents=True,exist_ok=True)
-    file.write_text("\n".join(markdown)+"\n",encoding="utf-8")
-    doc["reading"]=file.relative_to(out).as_posix()
 
 
 def process_document(path,doc,args,out,cache,ocr_data,deadline,checkpoint):
@@ -141,15 +110,15 @@ def process_document(path,doc,args,out,cache,ocr_data,deadline,checkpoint):
                     current=read(cached)
                 else:
                     if engine=="native":
-                        current=native_page(resource[number-1],pid,args.language,ocr_data,deadline)
+                        current=native_page(resource[number-1],pid,args.language,ocr_data,deadline,args.ocr)
                     else:
                         current=fallback_page(resource[number-1],number,pid,engine)
-                    structure_page(current)
                     # Do not cache a page with a transient OCR failure/time limit.
-                    if not any(i.get("ocr") in ("failed","unavailable_or_time_budget") for i in current["images"]):
+                    if not any(i.get("ocr") in ("failed","time_budget","language_data_missing") for i in current["images"]):
                         write(cached,current)
                 write(out/target,current)
                 doc["pages"].append(dict(number=number,file=target,line_count=len(current["lines"]),
+                                         coverage=current["coverage"],
                                          table_count=len(current["tables"]),issues=current["issues"]))
             except Exception as exc:
                 doc["issues"].append(f"page {number}: {type(exc).__name__}: {exc}")
@@ -164,20 +133,22 @@ def extract(args):
     root=case_path.parent
     case=read(case_path)
     case_id=case["case_id"]
-    task=args.task or root/"task.md"
+    task=(args.task or root/"task.md").resolve()
     paths=sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower()==".pdf") if not args.pdf else [root/p for p in args.pdf]
     sources=[]
     for p in dict.fromkeys(paths):
+        relative = p.absolute().relative_to(root) if p.is_absolute() and p.is_relative_to(root) else None
         rp=p.resolve()
-        if not rp.is_relative_to(root):
-            raise ValueError("selected PDF must be inside case input directory")
-        sources.append((rp,rp.relative_to(root).as_posix(),digest(rp) if rp.is_file() else None))
+        if relative is None or ".." in relative.parts or not rp.is_relative_to(root) or rp.suffix.lower()!=".pdf":
+            raise ValueError("selected PDF must be inside case input directory and have a PDF extension")
+        sources.append((rp,relative.as_posix(),digest(rp) if rp.is_file() else None))
     ocr_data=available_ocr(args.language) if args.ocr=="auto" else None
     scripts=sorted(Path(__file__).parent.glob("*.py"))
     spec=dict(version=VERSION,code=hashlib.sha256("".join(digest(p) for p in scripts).encode()).hexdigest(),
               case=digest(case_path),task=digest(task) if task.is_file() else None,
               inputs=[(n,h) for _,n,h in sources],pages=args.pages,engine=args.engine,
-              pymupdf=getattr(fitz,"VersionBind",None),language=args.language,ocr=args.ocr,
+              backends=dependency_versions(),language=args.language,ocr=args.ocr,
+              seconds=args.seconds,task_file=str(task),
               language_data=[digest(Path(ocr_data)/(lang+".traineddata")) for lang in args.language.split("+")] if ocr_data else [])
     run_id=hashlib.sha256(json.dumps(spec,sort_keys=True).encode()).hexdigest()[:20]
     out=args.out
@@ -194,8 +165,9 @@ def extract(args):
     if not task.is_file():
         index["issues"].append("task.md missing; inspect original case instructions")
     checkpoint=lambda:write(index_path,index)
+    had_result=result_path.exists()
     checkpoint()
-    if not result_path.exists():
+    if not had_result:
         skeleton=empty_fields(schema_for(case.get("output_contract"))) or {}
         skeleton["case_id"]=case_id
         if "status" in skeleton or not case.get("output_contract"):
@@ -204,6 +176,8 @@ def extract(args):
             skeleton["uncertainty"]=["Extraction checkpoint; case answer pending."]
         write(result_path,skeleton)
     deadline=time.monotonic()+args.seconds
+    reading_path=out/"document.md"
+    reading_path.write_text("# Document reading order\n", encoding="utf-8")
     for path,name,sha in sources:
         did="d"+hashlib.sha256(name.encode()).hexdigest()[:10]
         doc=dict(id=did,path=name,sha256=sha,pages=[],issues=[])
@@ -211,12 +185,21 @@ def extract(args):
         try:
             if sha is None:
                 raise FileNotFoundError("specified PDF missing")
+            if time.monotonic()>=deadline:
+                raise TimeoutError("time budget reached before opening source")
             process_document(path,doc,args,out,cache,ocr_data,deadline,checkpoint)
         except Exception as exc:
             doc["issues"].append(f"{type(exc).__name__}: {exc}")
-        assemble_document(doc,out)
+        view=document_views(doc,out)
+        with reading_path.open("a", encoding="utf-8") as combined:
+            combined.write(view)
         checkpoint()
+    index["reading"]=reading_path.name
     index["phase"]="evidence_ready"
+    checkpoint()
+    finalized = propose(case,index,out,args.work,automatic=not had_result)
+    index["result_status"] = "validated" if finalized or (
+        out/"evidence"/f"review-{run_id}.json").exists() else "checkpoint"
     checkpoint()
     print(json.dumps(dict(case_id=case_id,run_id=run_id,pages=sum(len(d["pages"]) for d in index["documents"]),
                           phase=index["phase"],index=str(index_path)),ensure_ascii=True))
@@ -226,7 +209,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)
     p=sub.add_parser("extract")
-    p.add_argument("--work",type=Path,default=Path("/app/work/pdf-reader"))
+    p.add_argument("--work",type=Path,default=Path("/app/work"))
     p.add_argument("--pdf",action="append",help="PDF path relative to case.json; repeat for multiple files")
     p.add_argument("--task",type=Path)
     p.add_argument("--pages",help="physical pages, e.g. 1,3-5")
@@ -244,6 +227,24 @@ def main():
     r.add_argument("--page",type=int,required=True)
     r.add_argument("--box",nargs=4,type=float)
     r.add_argument("--png",type=Path,required=True)
+    s=sub.add_parser("find",help="search extracted source lines and cross-page candidates")
+    s.add_argument("--out",type=Path,default=Path("/app/output"))
+    s.add_argument("--phrase",required=True)
+    s.add_argument("--pdf",help="exact source path from evidence/index.json")
+    s.add_argument("--limit",type=int,default=25)
+    c=sub.add_parser("cell",help="look up a complete row label and column heading")
+    c.add_argument("--out",type=Path,default=Path("/app/output"))
+    c.add_argument("--pdf",required=True)
+    c.add_argument("--row",required=True)
+    c.add_argument("--column",required=True)
+    c.add_argument("--page",type=int)
+    c.add_argument("--table",type=int,help="1-based table ordinal on the physical page")
+    a=sub.add_parser("atlas",help="render source pages with selectable evidence boxes")
+    a.add_argument("--case",type=Path,default=Path("/input/case.json"))
+    a.add_argument("--out",type=Path,default=Path("/app/output"))
+    a.add_argument("--pdf",required=True,help="exact source path from evidence/index.json")
+    a.add_argument("--pages",default="1",help="physical pages, e.g. 1,3-5")
+    a.add_argument("--html",type=Path,required=True)
     args=parser.parse_args()
     if args.action=="extract":
         if args.seconds<1:
@@ -263,12 +264,54 @@ def main():
         index=read(args.out/"evidence/index.json")
         if digest(args.case)!=index["configuration"]["case"]:
             raise ValueError("case changed since extraction")
+        root=args.case.resolve().parent
         for name,src_hash in index["configuration"]["inputs"]:
-            path=args.case.resolve().parent/name
-            if (digest(path) if path.is_file() else None)!=src_hash:
+            path=(root/name).resolve()
+            if not path.is_relative_to(root) or (digest(path) if path.is_file() else None)!=src_hash:
                 raise ValueError("PDF changed since extraction: "+name)
-        finalize(read(args.case),index,args.out,read(args.review))
+        try:
+            finalize(read(args.case),index,args.out,read(args.review))
+        except Exception as exc:
+            write(args.review.parent/"finish-errors.json",{"run_id":index["run_id"],"error":str(exc)})
+            raise
+        index["result_status"]="validated"
+        write(args.out/"evidence/index.json",index)
         print("Validated result.json")
+    elif args.action=="find":
+        if args.limit < 1:
+            parser.error("--limit must be positive")
+        index=read(args.out/"evidence/index.json")
+        docs=selected_documents(index,args.pdf)
+        hits=[]
+        for doc in docs:
+            pages=[read(args.out/item["file"]) for item in doc["pages"]]
+            layout=read(args.out/doc["layout"]) if "layout" in doc else {}
+            hits.extend({"file":doc["path"],**hit} for hit in passage_matches(
+                pages,layout.get("cross_page_words",[]),args.phrase,args.limit-len(hits)))
+            if len(hits)>=args.limit:
+                break
+        print(json.dumps(hits,ensure_ascii=True,indent=2))
+    elif args.action=="cell":
+        if any(value is not None and value<1 for value in (args.page,args.table)):
+            parser.error("--page and --table must be positive")
+        index=read(args.out/"evidence/index.json")
+        doc=selected_documents(index,args.pdf)[0]
+        pages=[read(args.out/entry["file"]) for entry in doc["pages"]]
+        print(json.dumps(query(pages,args.row,args.column,args.page,args.table),ensure_ascii=True,indent=2))
+    elif args.action=="atlas":
+        from atlas import build
+
+        index=read(args.out/"evidence/index.json")
+        doc=selected_documents(index,args.pdf)[0]
+        root=args.case.resolve().parent
+        source=(root/doc["path"]).resolve()
+        if not source.is_relative_to(root) or not source.is_file() or digest(source)!=doc["sha256"]:
+            raise ValueError("original PDF changed since extraction")
+        if not fitz:
+            raise ValueError("atlas requires PyMuPDF; use the runtime renderer to inspect the cited pages")
+        with fitz.open(source) as pdf:
+            pages=list(wanted_pages(args.pages,len(pdf)))
+            build(pdf,doc,args.out,pages,args.html)
     else:
         if not fitz:
             raise ValueError("render requires PyMuPDF; use the available runtime renderer")
@@ -277,9 +320,18 @@ def main():
                 raise ValueError("physical page outside the PDF")
             page=doc[args.page-1]
             page.set_rotation(0)
-            clip=fitz.Rect(args.box) if args.box else page.rect
+            clip=(fitz.Rect(args.box) & page.rect) if args.box else page.rect
+            if clip.is_empty or clip.is_infinite:
+                raise ValueError("crop box does not intersect the unrotated page")
             args.png.parent.mkdir(parents=True,exist_ok=True)
             page.get_pixmap(matrix=fitz.Matrix(2,2),clip=clip,alpha=False).save(args.png)
+
+
+def selected_documents(index,name):
+    docs=[doc for doc in index["documents"] if name is None or doc["path"]==name]
+    if name is not None and not docs:
+        raise ValueError("PDF name not found in evidence/index.json")
+    return docs
 
 
 if __name__=="__main__":

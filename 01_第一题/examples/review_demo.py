@@ -10,10 +10,10 @@ index=json.loads((out/"evidence/index.json").read_text("utf-8"))
 if index["case_id"]!="synthetic-calibration":
     raise SystemExit("This example only supports the synthetic calibration case.")
 for doc in index["documents"]:
-    for item in doc["pages"]:
-        page=json.loads((out/item["file"]).read_text("utf-8"))
+    pages=[json.loads((out/item["file"]).read_text("utf-8")) for item in doc["pages"]]
+    lookup={cell["id"]:cell for page in pages for table in page["tables"] for cell in table["cells"]}
+    for page in pages:
         for table in page["tables"]:
-            lookup={c["id"]:c for c in table["cells"]}
             for value in table["cells"]:
                 label=lookup.get(value.get("row_label"),{})
                 if label.get("text")!="Repeat" or not value["column_headers"]:
@@ -27,6 +27,8 @@ for doc in index["documents"]:
                 review={"run_id":index["run_id"],"result":result,"status":"success",
                         "citations":{"/measurement/sample":[label["id"]],"/measurement/value":[value["id"]],
                                      "/measurement/unit":[head["id"]]},"uncertainty":[],
+                        "quotes":[{"field":"/measurement/value","id":value["id"],"file":doc["path"],
+                                   "physical_page":page["page"],"text":value["text"]}],
                         "changes":["Read row label, numeric cell and unit from the generated table."]}
                 dest.parent.mkdir(parents=True,exist_ok=True)
                 dest.write_text(json.dumps(review,indent=2,ensure_ascii=False),encoding="utf-8")

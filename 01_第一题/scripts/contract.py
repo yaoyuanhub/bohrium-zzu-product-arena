@@ -1,7 +1,9 @@
 """Case-specific output assembly and local checks. The harness supplies the answer."""
+import copy
 import json
+import re
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 
 
@@ -21,7 +23,10 @@ def write(path, data):
             file.close()
             os.unlink(tmp)
             raise
-    os.replace(tmp,path)
+    try:
+        os.replace(tmp,path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 
 TYPES={"string","boolean","object","array","number","integer","null"}
@@ -45,6 +50,8 @@ def schema_for(contract):
     if isinstance(contract,dict):
         if "properties" in contract or "$schema" in contract or contract.get("type")=="object":
             return to_schema(contract)
+        if isinstance(contract.get("result_json"), (dict, list)):
+            return schema_for(contract["result_json"])
         for wrapper in ("json_schema","schema"):
             inner=contract.get(wrapper)
             if isinstance(inner,dict) and ("properties" in inner or inner.get("type")=="object"):
@@ -78,34 +85,107 @@ def empty_fields(schema):
     return None
 
 
+def tokens(path):
+    if not isinstance(path,str) or (path and not path.startswith("/")) or re.search(r"~(?![01])",path):
+        raise ValueError("invalid JSON Pointer")
+    return [token.replace("~1","/").replace("~0","~") for token in path[1:].split("/")] if path else []
+
+
+def child(doc,key):
+    if isinstance(doc,list):
+        if not re.fullmatch(r"0|[1-9][0-9]*",key) or int(key)>=len(doc):
+            raise ValueError("invalid array index in JSON Pointer")
+        return doc[int(key)]
+    if not isinstance(doc,dict) or key not in doc:
+        raise ValueError(f"unknown JSON Pointer step: {key}")
+    return doc[key]
+
+
 def pointer(doc,path):
-    if path=="":
-        return doc
-    if not path.startswith("/"):
-        raise ValueError("citation key must be a JSON Pointer")
-    for token in path[1:].split("/"):
-        k=token.replace("~1","/").replace("~0","~")
-        if isinstance(doc,list):
-            if not k.isdecimal() or str(int(k))!=k:
-                raise ValueError("invalid array index in citation")
-            doc=doc[int(k)]
-        else:
-            doc=doc[k]
+    for key in tokens(path):
+        doc = child(doc,key)
     return doc
 
 
+def escaped(key):
+    return key.replace("~","~0").replace("/","~1")
+
+
+def output_file(out,name):
+    if not isinstance(name,str) or not name or "\\" in name or ":" in name:
+        raise ValueError("artifact must use a relative output path")
+    relative = PurePosixPath(name)
+    if relative.is_absolute() or any(part in {"",".",".."} for part in name.split("/")):
+        raise ValueError("artifact must remain within the output directory")
+    out = out.resolve()
+    path = (out/relative).resolve()
+    if not path.is_relative_to(out) or path==out/"result.json":
+        raise ValueError("artifact outside output directory or self-reference")
+    if not path.is_file() or not path.stat().st_size:
+        raise ValueError(f"artifact is missing or empty: {name}")
+    return path
+
+
+def apply_bindings(result, bindings, out):
+    if not isinstance(bindings,list):
+        raise ValueError("bindings must be an array")
+    used = []
+    for binding in bindings:
+        field = tokens(binding["field"])
+        if not field or field[0]=="case_id" or any(
+                field[:len(prior)]==prior or prior[:len(field)]==field for prior in used):
+            raise ValueError("duplicate/overlapping binding or protected case_id")
+        used.append(field)
+        path = output_file(out,binding["file"])
+        mode = binding.get("mode","path")
+        if mode=="path":
+            value = binding["file"]
+        elif mode=="text":
+            value = path.read_bytes().decode("utf-8")
+        elif mode=="json":
+            value = pointer(read(path),binding.get("source_pointer",""))
+        else:
+            raise ValueError("binding mode must be path, text or json")
+        parent = result
+        for key in field[:-1]:
+            parent = child(parent,key)
+        key = field[-1]
+        if isinstance(parent,list):
+            child(parent,key)
+            parent[int(key)] = value
+        elif isinstance(parent,dict):
+            parent[key] = value
+        else:
+            raise ValueError("binding target has no object or array parent")
+
 def validate_local(schema, value, at=""):
     """Dependency-free checks for ordinary field maps when jsonschema is absent."""
-    supported={"type","properties","required","additionalProperties","items","enum","description","title","$schema"}
-    if set(schema)-supported:
+    if isinstance(schema,bool):
+        if not schema:
+            raise ValueError("rejected by contract at "+at)
+        return
+    supported={"type","properties","required","additionalProperties","items","enum","const","description","title",
+               "$schema","x-evidence-source","format"}
+    if set(schema)-supported or schema.get("format") not in (None,"file","path"):
         raise ValueError("Install jsonschema to check advanced contract at "+at)
     kinds={"object":isinstance(value,dict),"array":isinstance(value,list),"boolean":type(value) is bool,
            "integer":type(value) is int,"number":type(value) in (int,float),"string":isinstance(value,str),"null":value is None}
     typ=schema.get("type")
     if typ and not any(kinds.get(t,False) for t in ([typ] if isinstance(typ,str) else typ)):
         raise ValueError("wrong type at "+at)
-    if "enum" in schema and value not in schema["enum"]:
+    def eq(left,right):
+        if isinstance(left,bool) or isinstance(right,bool):
+            return type(left) is type(right) and left==right
+        if isinstance(left,list) and isinstance(right,list):
+            return len(left)==len(right) and all(eq(a,b) for a,b in zip(left,right))
+        if isinstance(left,dict) and isinstance(right,dict):
+            return left.keys()==right.keys() and all(eq(left[key],right[key]) for key in left)
+        return left==right
+
+    if "enum" in schema and not any(eq(value,item) for item in schema["enum"]):
         raise ValueError("not an allowed value at "+at)
+    if "const" in schema and not eq(value,schema["const"]):
+        raise ValueError("does not match const at "+at)
     if isinstance(value,dict):
         props=schema.get("properties",{})
         if set(schema.get("required",[]))-set(value):
@@ -121,8 +201,53 @@ def validate_local(schema, value, at=""):
             validate_local(schema["items"],elem,at+"/"+str(i))
 
 
+def reject_remote_refs(schema):
+    if isinstance(schema,dict):
+        for key,value in schema.items():
+            if key in {"$ref","$dynamicRef","$recursiveRef"} and (
+                    not isinstance(value,str) or not value.startswith("#")):
+                raise ValueError("only internal JSON Schema references are supported")
+            if key not in {"const","enum","examples","default"}:
+                reject_remote_refs(value)
+    elif isinstance(schema,list):
+        for value in schema:
+            reject_remote_refs(value)
+
+
+def check_files(schema,value,out):
+    if not isinstance(schema,dict):
+        return
+    if schema.get("format") in {"file","path"}:
+        output_file(out,value)
+    if isinstance(value,dict):
+        props = schema.get("properties",{})
+        for key,item in value.items():
+            check_files(props.get(key,{}),item,out)
+    elif isinstance(value,list):
+        for item in value:
+            check_files(schema.get("items",{}),item,out)
+
+
+def validate_result(schema,result):
+    reject_remote_refs(schema)
+    check = result.copy()
+    if schema.get("additionalProperties") is False and "case_id" not in schema.get("properties",{}):
+        # Harbor requires a separate case identifier even for a closed answer shape.
+        check.pop("case_id",None)
+    try:
+        from jsonschema.validators import validator_for
+    except ImportError:
+        validate_local(schema,check)
+    else:
+        validator = validator_for(schema)
+        validator.check_schema(schema)
+        validator(schema).validate(check)
+    if set(schema.get("properties",{}))-set(result):
+        raise ValueError("missing original output_contract fields")
+
+
 def finalize(case,index,out,review):
-    result=review["result"]
+    result=copy.deepcopy(review["result"])
     status=review["status"]
     if not isinstance(result,dict) or result.get("case_id")!=case["case_id"] or index["case_id"]!=case["case_id"]:
         raise ValueError("case_id mismatch")
@@ -134,33 +259,21 @@ def finalize(case,index,out,review):
         raise ValueError("uncertainty and changes must be arrays")
     if status!="success" and not review.get("uncertainty"):
         raise ValueError("partial or undetermined result requires reasons")
+    apply_bindings(result,review.get("bindings",[]),out)
     schema=schema_for(case.get("output_contract"))
-    # The runtime separately requires case_id even when the embedded schema describes only answer fields.
-    check=result.copy()
-    if schema.get("additionalProperties") is False and "case_id" not in schema.get("properties",{}):
-        check.pop("case_id")
-    try:
-        from jsonschema.validators import validator_for
-    except ImportError:
-        validate_local(schema,check)
-    else:
-        validator=validator_for(schema)
-        validator.check_schema(schema)
-        validator(schema).validate(check)
-    if isinstance(schema.get("properties"),dict) and set(schema["properties"])-set(result):
-        raise ValueError("missing original output_contract fields")
-    ids=set()
+    validate_result(schema,result)
+    check_files(schema,result,out)
+    files = review.get("files",[])
+    if not isinstance(files,list):
+        raise ValueError("files must be an array")
+    for name in files:
+        output_file(out,name)
+    sources_by_id={}
+    from reflow import evidence_records
     for doc in index["documents"]:
         for entry in doc["pages"]:
-            p=read(out/entry["file"])
-            ids.add(p["id"])
-            ids.update(ln["id"] for ln in p["lines"])
-            ids.update(i["id"] for i in p["images"])
-            ids.update(b["id"] for b in p.get("blocks",[]))
-            ids.update(e["id"] for e in p.get("equations",[]))
-            for t in p["tables"]:
-                ids.add(t["id"])
-                ids.update(c["id"] for c in t["cells"])
+            for record in evidence_records(doc["path"],read(out/entry["file"])):
+                sources_by_id[record["id"]]=(record["file"],record["physical_page"],record["text"])
     citations=review.get("citations",{})
     if not isinstance(citations,dict):
         raise ValueError("citations must map JSON Pointers to evidence IDs")
@@ -168,15 +281,33 @@ def finalize(case,index,out,review):
         raise ValueError("successful answer requires evidence")
     for field,sources in citations.items():
         pointer(result,field)
-        if not isinstance(sources,list) or not sources or set(sources)-ids:
+        if (not isinstance(sources,list) or not sources or
+                any(not isinstance(source,str) or source not in sources_by_id for source in sources)):
             raise ValueError("missing or unknown evidence for "+field)
-    if status=="success" and "" not in citations:
+    quotes=review.get("quotes",[])
+    if not isinstance(quotes,list):
+        raise ValueError("quotes must be an array")
+    for quote in quotes:
+        field,source_id=quote["field"],quote["id"]
+        if source_id not in citations.get(field,[]):
+            raise ValueError("quote must reference a citation for "+field)
+        file,page,original=sources_by_id[source_id]
+        text=quote["text"]
+        if (quote["file"]!=file or type(quote["physical_page"]) is not int or
+                quote["physical_page"]!=page or not isinstance(text,str)
+                or not text.strip() or not original or text not in original):
+            raise ValueError("quote, file or physical page disagrees with evidence "+source_id)
+    if status=="success":
         metadata={"case_id","status","sources","evidence","uncertainty","changes","change_records","artifacts","citations","run_status"}
         for key in set(result)-metadata:
             path="/"+key.replace("~","~0").replace("/","~1")
             if not any(p==path or p.startswith(path+"/") for p in citations):
                 raise ValueError("missing evidence for answer field "+path)
     aux={k:review[k] for k in ("run_id","status","citations","uncertainty","changes")}
+    for key in ("quotes","bindings","files"):
+        if review.get(key):
+            aux[key] = review[key]
     meta=out/"evidence"/("review-"+index["run_id"]+".json")
     write(meta,aux)
     write(out/"result.json",result)
+    return result

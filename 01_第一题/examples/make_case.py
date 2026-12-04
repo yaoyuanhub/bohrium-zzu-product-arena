@@ -24,13 +24,19 @@ def build(root):
     for i,(name,value) in enumerate([("Control","2.50"),("Repeat","3.75")]):
         page=doc.new_page(width=500,height=650)
         page.insert_text((30,28),"Calibration notebook",fontsize=9)
+        if i:
+            page.insert_text((42,64),"tion before shutdown.",fontsize=11)
         page.insert_text((42,90),"1. Measurement" if not i else "2. Replication",fontsize=16)
         page.insert_text((42,145),"Table 1. Calibration" + (" (continued)" if i else ""),fontsize=11)
-        grid(page,42,158,[["Sample","Signal (mV)"],[name,value]],[180,145])
+        rows = [[name,value],["Check","4.50"]] if i else [["Sample","Signal (mV)"],[name,value]]
+        grid(page,42,158,rows,[180,145])
         page.insert_text((42,300),"y = x",fontsize=14)
-        page.insert_text((72,293),"2",fontsize=9)
+        x_end = 42+pdf.get_text_length("y = x",fontname="helv",fontsize=14)
+        page.insert_text((x_end,296),"2",fontsize=9)
         page.insert_text((330,300),"(1)",fontsize=14)
-    doc.save(root/"calibration.pdf")
+        if not i:
+            page.insert_text((42,580),"Inspect the calibra-",fontsize=11)
+    doc.save(root/"sample.pdf")
     doc.close()
     (root/"task.md").write_text("Report the signal of the Repeat sample from the continued table, with unit and cell evidence.",encoding="utf-8")
     schema={"type":"object","additionalProperties":False,

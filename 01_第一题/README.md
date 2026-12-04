@@ -1,45 +1,53 @@
-# 科研 PDF 文档解析 · v1.0.0
+# PDF Evidence Reader v1.0.0
 
-从原始科研 PDF 取得有出处的正文、段落、表格、公式与图片区域，由调用 Skill 的 Agent 按具体案例完成解析或问答。入口是同目录 SKILL.md。脚本可以离线运行，读取原件，在指定输出目录保存证据与结果。
+用于科研 PDF 的结构解析和原页复核。用 `find` 定位原文，用 `cell` 核对行名、列头、单位和读数，用 `atlas` 或 `render` 对照原页。适用于 Bohrium 阅读 01 和使用相同输入约定的本地任务。
 
-## 安装与运行环境
+## 运行环境
 
-将本目录整体安装为 Skill。Bohrium 加载后的目录为 `/skills/weekly-skill`。解析器是本作品的 Python 源码。开发实测 Python 3.11.7、PyMuPDF 1.27.1、jsonschema 4.19.2。完整模式使用 Python 3.10+，轻量后备路径使用 Python 3.9+。本地复现完整文字、表格、图像及公式处理可安装 `python -m pip install PyMuPDF==1.27.1 jsonschema==4.19.2`。这组固定版本供另建环境使用，平台执行先探测已有软件。在受限镜像中不需要联网安装。
+Python 3.9+。推荐 PyMuPDF 1.24+。PyMuPDF 提供裁图、网格与文字坐标，可用其 Tesseract 接口配合已有语言数据执行 OCR。Poppler 的 `pdftotext` 和 pypdf 可作为文字回退。复杂 JSON Schema 可使用已安装的 jsonschema，普通契约可以用标准库验证。运行期间无需下载依赖。
 
-| 能力 | 条件与已知边界 |
-| --- | --- |
-| 原生版面、渲染、线框表、文字对齐表 | 优先导入 pymupdf 或兼容 fitz。无精确线框时将行列与表头标为候选。纵排、复杂阅读方向、叠印文字和非规则表需要查原图 |
-| OCR | 使用 PyMuPDF 所链接的 Tesseract 和已有语言数据，可用 `TESSDATA_PREFIX` 指向语言文件目录；`--language eng` 或 `chi_sim+eng`。扫描局部的坐标按实际像素映回原页。OCR 叠层的字体不能代表原公式。Windows 本地若原生库无法打开含中文的模型目录，可从该目录运行、用相对路径 `TESSDATA_PREFIX=.`，脚本和输入传绝对路径 |
-| 无 PyMuPDF 的后备路径 | PATH 中可用 Poppler 的 `pdftotext -bbox-layout` 可提取带坐标的行；或使用已安装 pypdf 提取页级文字。后者没有行框、表格与 OCR。按 environment/resources.yaml 使用镜像提供的其他已验证工具补齐需求 |
-| 输出校验 | jsonschema 可校验复杂 JSON Schema。未安装时内置校验器处理普通嵌套对象、数组、类型、枚举和必填字段。遇复杂约束会报告需补充的校验方式 |
-| 预算 | 默认抽取 650 秒，外层看门进程另给 4 秒退出。每页落盘，重跑可复用缓存。案例 900 秒总预算还需留给 Agent 组装输出；可用 `--seconds N` 调整 |
+设置 `TESSDATA_PREFIX` 指向语言数据目录，例如英文的 `eng.traineddata`。Windows 若无法读取含非 ASCII 字符的语言数据目录，在该目录设置 `TESSDATA_PREFIX=.`，其余文件参数传绝对路径。原生和 OCR 使用未旋转裁剪区域的左上角 PDF 点坐标。Poppler 使用显示页坐标，pypdf 仅保留物理页和文字。
 
-依赖来源为 [PyMuPDF](https://github.com/pymupdf/PyMuPDF)、[Tesseract 语言模型](https://github.com/tesseract-ocr/tessdata_fast)、[Poppler](https://poppler.freedesktop.org/)、[pypdf](https://github.com/py-pdf/pypdf) 和 [jsonschema](https://github.com/python-jsonschema/jsonschema)。模型和第三方二进制不随 Skill 分发。
+依赖独立安装。PyMuPDF 采用 AGPL-3.0 或商业许可，Poppler 采用 GPL-2.0-or-later，pypdf 采用 BSD-3-Clause，jsonschema 采用 MIT，OCR 使用的 Tesseract 及其官方语言数据采用 Apache-2.0。许可与运行环境以安装版本为准。
 
-## 跑通最小示例
+## 跑通合成案例
 
-以下命令在 Skill 根目录执行。示例脚本在 demo/input 生成两页模拟校准记录及任务说明。第二页的续表含 Repeat 样本。最后两步演示调用者如何用实际单元格组装具体案例的回复。
+在 Skill 目录执行这些命令。示例生成虚构测量数据，第 2 页续表省略列头。期望读数为 `3.75 mV`，单位锚点位于第 1 页，读数锚点位于第 2 页。
 
 ```text
-python examples/make_case.py demo/input
-python scripts/run.py extract --case demo/input/case.json --work demo/work --out demo/out
-python examples/review_demo.py demo/out demo/review.json
-python scripts/run.py finish --case demo/input/case.json --out demo/out --review demo/review.json
+python -B examples/make_case.py demo/input
+python -B scripts/run.py extract --case demo/input/case.json --work demo/work --out demo/out
+python -B scripts/run.py find --out demo/out --phrase "calibration before"
+python -B scripts/run.py cell --out demo/out --pdf sample.pdf --row Repeat --column Signal --page 2
+python -B scripts/run.py atlas --case demo/input/case.json --out demo/out --pdf sample.pdf --pages 1-2 --html demo/atlas.html
+python -B examples/review_demo.py demo/out demo/review.json
+python -B scripts/run.py finish --case demo/input/case.json --out demo/out --review demo/review.json
 ```
 
-示例结果为 `{"case_id":"synthetic-calibration","measurement":{"sample":"Repeat","value":3.75,"unit":"mV"}}`。数值、单位和样本分别指向值格、单位表头和行标签；可打开 demo/out/evidence/review-*.json 查看。该演示仅用于说明接口。
+打开 `demo/atlas.html`，选择右侧的测量单元格定位原页。移动图册时同时携带 `atlas-pages/`。其他材料使用自己的 case、task、PDF 与 review。
 
-## 读懂工件
+## 产物
 
-- `result.json` 是当前契约下的案例结果。抽取阶段先创建带 case_id 的待填草稿。嵌套必填值尚无证据时保留空缺。finish 读取 Agent 编写的 review，用当前 case 的真实字段替换草稿。
-- `evidence/index.json` 记录任务、原始输出契约、输入相对路径、SHA-256、工作版本、可用 OCR 数据指纹、解析器、页数、每页状态和文件路径。缺失材料和失败文件单独记录。重复文件名使用相对路径生成不同的文档标识。
-- `evidence/<doc>/pNNNN.json` 保留原生顺序与修整后顺序、原串、逐行来源、段落块、字号、字形基线、公式候选和公式编号来源。对于未嵌入的标准 Symbol 字体，单字形片段可依据原页实际绘制的字形编号恢复可核对的 display_text，原串与字形依据同时保存。嵌入字体或歧义映射需查看原页。native 坐标是去旋转后的 CropBox 空间，原点在左上、单位为 PDF 点；物理页从 1 计，印刷页标签独立存储。使用 render 子命令可在同一坐标系裁图。Poppler 按显示页的坐标，旋转页请用其对应渲染器复核。pypdf 只给物理页。
-- `tables[].cells` 保留行、列（从 1 计）、跨度、框、文字和源行。column_headers 和 row_label 提供可复核的表头候选。图片、公式和文本块同样可以用 ID 引用。对齐法推断列的证据弱于规则线网格；尤其核对指数、各级表头、单位和横跨多列的值。矢量图可能没有图片对象，可用图号、题注和原页框定位。
-- `evidence/<doc>/reading.md` 按页汇集可搜索的原行，标记跨页重复的边缘文字。页级 JSON 保留完整文本，方便核对。文档索引提供 PDF 自带元数据及书签、检测到的标题、跨页续表链接；标题级别、作者及单位、分段和跨页关系最终由 Agent 结合原页确认。
-- `evidence/review-*.json` 记录最终状态、逐字段引用、不确定项和变更。源文出现冲突时在此记录双方证据。最后自行核对文件或图片已经生成且可打开。finish 校验结构与引用存在性；结论与原文语义是否一致需要阅读者检查。
+| 路径 | 内容 |
+| --- | --- |
+| `out/evidence/index.json` | 输入指纹、物理页、覆盖状态、问题和各文档产物 |
+| `out/document.md` | 顺读稿、正文块与表格锚点 |
+| `out/evidence/<id>/pNNNN.json` | 原始行、显示行、版面顺序、坐标、表格、公式和区域 |
+| `out/evidence/<id>/layout.json` | 全文结构、图表索引、续表及其拒绝原因、跨页断词 |
+| `out/evidence/<id>/reading.md` | 含行 ID 与角色的顺读稿 |
+| `out/evidence/<id>/tables.tsv` | 物理单元格和按视觉行拆出的值、列名与单位 |
+| `out/evidence/<id>/evidence.jsonl` | 可逐行检索的证据记录 |
+| `work/extracted.json`、`work/contract-review.json` | 可填字段、缺失项、覆盖及形状问题 |
+| `out/result.json` | 抽取检查点或已通过 `finish` 的结果，以索引中的 `result_status` 区分 |
 
-## 形成其他案例的 review
+## 契约和核对
 
-review 中的 run_id 取自本次 index。result 含原 case_id 和输出契约字段，status 使用 success、partial、undetermined 或 refused，citations 是字段 JSON Pointer 到证据 ID 列表的对象，uncertainty 和 changes 为数组。指针规则中 `~1` 表示键名内的斜线。可为同一个答案字段引用数值、表头、单位和原页。示例程序仅用于模拟校准记录，正式案例由 Agent 根据实际任务逐项填写。
+`review.json` 包含 `run_id`、`result`、`status`、`citations`、`uncertainty` 和 `changes`。对本案要求的每个实质字段，用 JSON Pointer 绑定证据 ID。例如 `"/measurement/unit": ["实际表头 ID"]`。可选 `quotes` 的每项包含 `field`、`id`、`file`、`physical_page` 和 `text`，其中 `text` 使用原始证据的逐字子串。以物理页引用，印刷页码和 PDF 页签另存。
 
-同一输入版本重跑可以复用工作目录。改变 PDF、案例、任务、选页、引擎或语言后使用新输出目录，避免混入上一版本。输出目录应放在案例输入目录之外。过期、缺失、加密及不可辨认的材料在相应字段写明原因。旋转、方向罕见或页边过密时优先复核原页。
+`bindings` 可把输出根内非空文件绑定到一个字段。每项包含 `field`、`file` 和 `mode`（`path`、`text` 或 `json`），JSON 模式可加 `source_pointer` 选取子树。用 `files` 额外声明必交文件，也可给 Schema 字段设置 `format: file`。核验失败时在 review 旁写 `finish-errors.json`，已有结果可以继续使用。标准库支持普通字段和 `const`，高级组合与本地引用依赖 jsonschema。
+
+契约直接标注 `x-evidence-source` 时，可映射明确的全量结构，例如 `headings`、`body_paragraphs`、`tables`、`formulas`、`figure_table_index` 和 `page_numbers`。抽取覆盖、字段形状与证据均合格时会走同一个 `finish` 校验过程。仅凭字段名识别的候选留在 work，由 Agent 核对任务范围。
+
+## 需要原页判断的情况
+
+查跨页断词时保留带与不带连字符两种匹配，按上下文选择。开放表格、公式、矢量图、低质量扫描和局部跨栏都可能需要视觉核对。证据中的原串和坐标始终保留。依据真实任务检查单位、脚注、否定词与样本条件，再选择成功、部分完成或无法判定。
