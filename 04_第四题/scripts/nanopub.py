@@ -1,139 +1,122 @@
-"""Commands for indexing, quote discovery, compilation and contract read-back."""
+"""Direct index, find, compile, projection, validation and export commands."""
 import argparse
-import json
 from pathlib import Path
 import sys
-from materials import index_files, read_json, write_file, write_json
-from compile_claims import compile_draft
-from graphs import export_nquads
+
+from common import atomic, encode, load, save, under
+from contract import consistency, contract, project, shape
+from evidence import occurrences
+from ledger import compile_batches
+from materials import catalog, extract, index_tree
+from numeric import rates
+from study import new_artifacts
 
 
-def check_contract(case, result):
-    problems = []
-    warnings = []
-    if not isinstance(result, dict) or "case_id" not in case or result.get("case_id") != case["case_id"] or type(result.get("case_id")) is not type(case["case_id"]):
-        return ["case_id mismatch or non-object result"], []
-    spec = case.get("output_contract")
-    if not spec:
-        return [], ["No machine-readable contract; review task.md and output manually"]
-    if isinstance(spec, dict) and "properties" not in spec and "$schema" not in spec and spec.get("type") != "object":
-        for name in ("required_fields", "required_keys", "fields"):
-            fields = spec.get(name)
-            if isinstance(fields, (dict, list)):
-                if isinstance(fields, list) and fields and all(isinstance(x, dict) and "name" in x for x in fields):
-                    fields = {x["name"]: x.get("type") for x in fields if x.get("required", True)}
-                spec = fields
-                warnings.append("Read the surrounding contract for file, format and optional-field constraints")
-                break
-    if isinstance(spec, dict) and ("properties" in spec or "$schema" in spec or spec.get("type") == "object"):
-        try:
-            import jsonschema
-        except ImportError:
-            warnings.append("jsonschema unavailable: checked required keys only; review schema manually")
-            keys = spec.get("required", [])
-        else:
-            cls = jsonschema.validators.validator_for(spec)
-            cls.check_schema(spec)
-            for error in cls(spec).iter_errors(result):
-                problems.append(f"{error.json_path}: {error.message}")
-            return problems, warnings
-    elif isinstance(spec, list) and all(isinstance(k, str) for k in spec):
-        keys = spec
-    elif isinstance(spec, dict):
-        keys = list(spec)
-        for k, hint in spec.items():
-            if k not in result or not isinstance(hint, str):
-                continue
-            typ = hint.split(" ", 1)[0].lower()
-            types = {"array":list, "object":dict, "string":str, "boolean":bool, "integer":int, "number":(float,int)}
-            if typ in types and (not isinstance(result[k], types[typ]) or typ in ("integer","number") and isinstance(result[k],bool)):
-                problems.append(k + ": wrong field type")
-            elif "|" in typ and " " not in hint and result[k] not in hint.split("|"):
-                problems.append(k + ": expected one of " + hint)
-        warnings.append("Field-map check; review any prose, nesting and task.md requirements")
+def run(args):
+    if args.command == "index":
+        base = Path(args.input).resolve()
+        case = load(under(base, "case.json"))
+        index = index_tree(base, case, args.file)
+        save(args.output, index)
+        return {"files": len(index["documents"]), "warnings": index["warnings"]}
+    if args.command == "find":
+        index = load(args.index)
+        if not args.quote:
+            raise ValueError("Quote cannot be empty")
+        return [{"file": name, "locator": loc, "start": p, "end": p + len(args.quote)}
+                for name, doc in index["documents"].items() if not args.file or name == args.file
+                for loc, block in doc["blocks"].items()
+                for p in occurrences(block["text"], args.quote)]
+    if args.command == "rates":
+        path = args.table.resolve()
+        data = rates(extract(path, path.name), load(args.selector))
+        if args.output:
+            save(args.output, data)
+        return data
+    if args.command == "build":
+        case, index, draft = load(args.case), load(args.index), load(args.draft)
+        root = args.case.resolve().parent
+        for name, expected in index["documents"].items():
+            actual = extract(under(root, name), name, expected["view"])
+            if actual != expected:
+                raise ValueError(f"Index differs from original material: {name}")
+        state = load(args.state) if args.state else {"case_id": case["case_id"], "status": "partial"}
+        ledger, quality = compile_batches(index, catalog(index, case), case, state, [(args.draft.name, draft)])
+        save(args.output, ledger)
+        if args.quality:
+            save(args.quality, quality)
+        return quality
+    spec = contract(load(args.case), args.exact_fields)
+    ledger = load(args.ledger)
+    if args.command == "check":
+        result = load(args.result)
+    elif args.command == "project":
+        result = project(ledger, spec, fields=load(args.fields) if args.fields else None)
     else:
-        return [], ["Unrecognized contract form; inspect the original instructions manually"]
-    problems.extend("missing " + k for k in keys if k not in result)
-    return problems, warnings
+        result = load(args.result) if args.result else project(
+            ledger, spec, fields=load(args.fields) if args.fields else None)
+    errors, mode = shape(result, spec)
+    errors += consistency(result, ledger)
+    if not errors:
+        if args.command == "project":
+            save(args.output, result)
+        elif args.command == "deliver":
+            result_path, artifacts, checks = new_artifacts(ledger, spec, args.out.resolve(),
+                                                          args.rdf, args.claims_export)
+            for path, content in artifacts.items():
+                atomic(path, content)
+            save(result_path, result)
+            return {"errors": [], "validation": mode, "artifacts": checks}
+    return {"errors": errors, "validation": mode}
 
 
 def main():
-    p = argparse.ArgumentParser(__doc__)
-    cmds = p.add_subparsers(dest="cmd", required=True)
-    i = cmds.add_parser("index")
-    i.add_argument("--root", required=True)
-    i.add_argument("--out", required=True)
-    i.add_argument("files", nargs="+", help="actual paths, under --root")
-    f = cmds.add_parser("find")
-    f.add_argument("index")
-    f.add_argument("text")
-    f.add_argument("--limit", type=int, default=25)
-    b = cmds.add_parser("build")
-    b.add_argument("index")
-    b.add_argument("draft")
-    b.add_argument("--out", required=True)
-    c = cmds.add_parser("check")
-    c.add_argument("case")
-    c.add_argument("result")
-    d = cmds.add_parser("deliver", help="validate the case-specific projection and stage final files")
-    d.add_argument("case")
-    d.add_argument("result", help="actual contract-shaped JSON produced by the agent")
-    d.add_argument("ledger", help="compiled ledger from this case")
-    d.add_argument("--out", required=True)
-    d.add_argument("--json-only", action="store_true", help="case explicitly restricts deliverables to one file")
-    a = p.parse_args()
-    if a.cmd == "index":
-        data = index_files(a.files, a.root)
-        write_json(a.out, data)
-        print(json.dumps({"documents":len(data["documents"]), "warnings":data["warnings"]}, ensure_ascii=False))
-        return 0 if data["documents"] else 2
-    if a.cmd == "find":
-        if not a.text.strip() or a.limit < 1:
-            p.error("find needs nonempty text and positive limit")
-        import re
-        pattern = re.compile(re.escape(a.text), re.I)
-        n = 0
-        for name, doc in read_json(a.index)["documents"].items():
-            for loc, block in doc["blocks"].items():
-                for hit in pattern.finditer(block):
-                    print(json.dumps({"file":name,"locator":loc,"start":hit.start(),
-                                      "window":block[max(0,hit.start()-65):hit.end()+90]},ensure_ascii=False))
-                    n += 1
-                    if n >= a.limit:
-                        return 0
-        return 0 if n else 1
-    if a.cmd == "build":
-        result = compile_draft(read_json(a.draft), read_json(a.index))
-        folder = Path(a.out)
-        quads = export_nquads(result)
-        write_file(folder/"nanopubs.nq", quads)
-        write_json(folder/"ledger.json", result)
-        print(json.dumps({"status":result["status"], **result["audit"]}, ensure_ascii=False))
-        return 2 if result["audit"]["rejected"] else 0
-    if a.cmd == "deliver":
-        case, projection, ledger = read_json(a.case), read_json(a.result), read_json(a.ledger)
-        errors, warnings = check_contract(case, projection)
-        if ledger.get("case_id") != case.get("case_id") or type(ledger.get("case_id")) is not type(case.get("case_id")):
-            errors.append("ledger is from a different case")
-        if errors:
-            print(json.dumps({"errors":errors,"warnings":warnings},ensure_ascii=False))
-            return 2
-        folder = Path(a.out)
-        if not a.json_only:
-            write_file(folder/"nanopubs.nq", export_nquads(ledger))
-            write_json(folder/"ledger.json", ledger)
-        write_json(folder/"result.json", projection)
-        print(json.dumps({"result":str(folder/"result.json"),"warnings":warnings},ensure_ascii=False))
-        return 0
-    errors, warnings = check_contract(read_json(a.case), read_json(a.result))
-    print(json.dumps({"errors":errors,"warnings":warnings},ensure_ascii=False))
-    return 2 if errors else 0
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    cli = commands.add_parser("index")
+    cli.add_argument("--input", required=True)
+    cli.add_argument("--file", action="append")
+    cli.add_argument("--output", required=True, type=Path)
+    cli = commands.add_parser("find")
+    cli.add_argument("--index", required=True, type=Path)
+    cli.add_argument("--file")
+    cli.add_argument("--quote", required=True)
+    cli = commands.add_parser("rates")
+    cli.add_argument("--table", required=True, type=Path)
+    cli.add_argument("--selector", required=True, type=Path)
+    cli.add_argument("--output", type=Path)
+    cli = commands.add_parser("build")
+    for name in ("case", "index", "draft", "output"):
+        cli.add_argument("--" + name, required=True, type=Path)
+    cli.add_argument("--state", type=Path)
+    cli.add_argument("--quality", type=Path)
+    for name in ("project", "check", "deliver"):
+        cli = commands.add_parser(name)
+        cli.add_argument("--case", required=True, type=Path)
+        cli.add_argument("--ledger", required=True, type=Path)
+        cli.add_argument("--exact-fields", action="store_true")
+        if name == "project":
+            cli.add_argument("--fields", type=Path)
+            cli.add_argument("--output", required=True, type=Path)
+        elif name == "check":
+            cli.add_argument("--result", required=True, type=Path)
+        else:
+            given = cli.add_mutually_exclusive_group()
+            given.add_argument("--fields", type=Path)
+            given.add_argument("--result", type=Path)
+            cli.add_argument("--out", required=True, type=Path)
+            cli.add_argument("--rdf", choices=("nq", "trig", "jsonld"))
+            cli.add_argument("--claims-export", choices=("csv", "jsonl"))
+    try:
+        output = run(parser.parse_args())
+        print(encode(output))
+        return 2 if isinstance(output, dict) and output.get("errors") else 0
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        print(encode({"error": str(exc)}), file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except Exception as exc:
-        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
-        sys.exit(2)
-
+    sys.exit(main())

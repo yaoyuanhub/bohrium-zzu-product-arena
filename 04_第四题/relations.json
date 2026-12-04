@@ -1,14 +1,29 @@
 {
-  "measured_value": "Measured or reported magnitude for a named endpoint; retain unit, error and denominator.",
-  "higher_than": "Subject endpoint exceeds the comparator under the stated condition.",
-  "lower_than": "Subject endpoint falls below the comparator under the stated condition.",
-  "associated_with": "Association. Include sign and adjustment when reported.",
-  "causes": "Causal conclusion with an explicit causal design or identified causal contrast; describe its basis.",
-  "no_detected_difference": "Test did not detect a difference. Preserve interval, power or p-value as available.",
-  "equivalent_to": "Equivalence criterion and margin were met.",
-  "uses_method": "Procedure explicitly used on this material.",
-  "suggests": "Attributed hypothesis or interpretation. Preserve modality.",
-  "has_property": "An explicitly named property or boundary of the subject.",
-  "changes_from_to": "One transition for the same endpoint; preserve initial/final order.",
-  "other": "Use the original relation phrase and explain its semantics in qualifiers."
+  "relations": {
+    "measured_value": "Observed or estimated numeric value",
+    "increases": "Reported increase with direction and reference",
+    "decreases": "Reported decrease with direction and reference",
+    "greater_than": "Target exceeds reference",
+    "less_than": "Target is below reference",
+    "associated_with": "Association within stated analysis",
+    "causes": "Causal conclusion within a supported design",
+    "uses_method": "Method or processing step",
+    "has_property": "Noncausal property or observation",
+    "no_detected_difference": "A test did not detect a difference",
+    "equivalent_within": "Equivalence established with an explicit margin",
+    "hypothesizes": "Tentative author explanation or prediction",
+    "other": "Preserved relation outside this vocabulary"
+  },
+  "aliases": {
+    "increase": "increases",
+    "decrease": "decreases",
+    "association": "associated_with",
+    "observed_value": "measured_value",
+    "compared_higher": "greater_than",
+    "compared_lower": "less_than",
+    "method": "uses_method",
+    "property": "has_property",
+    "no_difference_detected": "no_detected_difference",
+    "hypothesis": "hypothesizes"
+  }
 }
