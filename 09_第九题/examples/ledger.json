@@ -1,155 +1,131 @@
 {
   "claims": [
     {
-      "id": "operation",
-      "text": "队列回放读取同一份任务清单，依次分发任务，以整批处理完成为计时终点。",
+      "id": "steps",
+      "text": "位移台以往复轨迹运行，回到原点后保留每个部件的末次读数。",
       "sources": [
         {
-          "file": "notes.md",
+          "file": "protocol.txt",
           "at": "L1",
-          "quote": "队列回放先加载同一份任务清单，再按清单顺序分发，最后记录整批完成的墙钟时间。"
+          "quote": "往复轨迹；回到原点才保留每个部件的末次读数"
         }
       ]
     },
     {
-      "id": "worker-counts",
-      "text": "Q2 运行的 serial 组使用 2 个工作进程，parallel 组使用 6 个工作进程，两组各处理 120 个任务。",
+      "id": "setup",
+      "text": "采集使用固件 stage-demo，独立分析单位为部件。",
       "sources": [
         {
-          "file": "run.txt",
-          "at": "L1",
-          "quote": "stage=bench run=Q2 group=serial effective_workers=2 tasks=120"
-        },
+          "file": "protocol.txt",
+          "at": "L2",
+          "quote": "固件 stage-demo；独立分析单位为部件"
+        }
+      ]
+    },
+    {
+      "id": "dwell",
+      "text": "主实验运行 R17 在采集阶段的停留时间为 35 ms。",
+      "sources": [
         {
           "file": "run.txt",
           "at": "L2",
-          "quote": "stage=bench run=Q2 group=parallel effective_workers=6 tasks=120"
-        }
-      ],
-      "scope": [
-        {
-          "written": "serial",
-          "source": "group=serial",
-          "ref": 1
+          "quote": "override dwell from 20 ms to 35 ms"
         },
         {
-          "written": "parallel",
-          "source": "group=parallel",
-          "ref": 2
-        }
-      ],
-      "numbers": [
-        {
-          "written": "2",
-          "phrase": "serial 组使用 2 个工作进程",
-          "source": "2",
-          "ref": 1,
-          "requires": [
-            "run=Q2",
-            "group=serial",
-            "effective_workers=2"
-          ]
-        },
-        {
-          "written": "6",
-          "source": "6",
-          "phrase": "parallel 组使用 6 个工作进程",
-          "ref": 2,
-          "requires": [
-            "run=Q2",
-            "group=parallel",
-            "effective_workers=6"
-          ]
-        },
-        {
-          "written": "120",
-          "source": "120",
-          "ref": 1,
-          "requires": [
-            "run=Q2",
-            "tasks=120"
-          ]
-        },
-        {
-          "written": "120",
-          "source": "120",
-          "ref": 2,
-          "requires": [
-            "run=Q2",
-            "tasks=120"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "elapsed",
-      "text": "Q2 运行的两组耗时依次为 15 s 和 9 s，同一清单下后者少用 6 s。",
-      "sources": [
-        {
-          "file": "timing.csv",
+          "file": "observations.csv",
           "at": "R2C3",
-          "quote": "15"
+          "quote": "35"
         },
         {
-          "file": "timing.csv",
-          "at": "R3C3",
-          "quote": "9"
-        },
-        {
-          "file": "timing.csv",
-          "at": "L2",
-          "quote": "Q2,serial,15"
-        },
-        {
-          "file": "timing.csv",
-          "at": "L3",
-          "quote": "Q2,parallel,9"
-        },
-        {
-          "file": "timing.csv",
-          "at": "R1C3",
-          "quote": "elapsed_s"
+          "file": "registry.csv",
+          "at": "R2C1",
+          "quote": "summary"
         }
       ],
-      "numbers": [
+      "target_ref": 3,
+      "run_identity": {
+        "group": "track",
+        "phase": "acquisition",
+        "refs": [
+          1,
+          2
+        ]
+      },
+      "quantities": [
         {
-          "written": "15",
-          "source": "15",
+          "written": "35",
+          "written_unit": "ms",
+          "source": "35",
+          "source_unit": "ms",
           "ref": 1
         },
         {
-          "written": "9",
-          "source": "9",
+          "written": "35",
+          "written_unit": "ms",
+          "source": "35",
+          "source_unit": "ms",
           "ref": 2
-        }
-      ],
-      "derived": [
-        {
-          "written": "6",
-          "op": "difference",
-          "operands": [
-            {
-              "source": "15",
-              "ref": 1
-            },
-            {
-              "source": "9",
-              "ref": 2
-            }
-          ]
         }
       ]
     },
     {
-      "id": "replicates",
-      "text": "每组只有一次整批计时，这一差值描述本次回放，尚不能估计多次运行的波动。",
+      "id": "cohort",
+      "text": "按部件标识纳入同批读数，未达到回零条件的部件从分析集排除。",
       "sources": [
         {
-          "file": "notes.md",
-          "at": "L2",
-          "quote": "每组仅有一次整批计时。"
+          "file": "protocol.txt",
+          "at": "L3",
+          "quote": "按部件标识纳入同批读数，未回零的部件排除"
+        }
+      ]
+    },
+    {
+      "id": "compare",
+      "text": "比较在同一部件上获得的初末读数，按末次减初次计算差值。",
+      "sources": [
+        {
+          "file": "protocol.txt",
+          "at": "L4",
+          "quote": "同一部件配对；差值为末次减初次"
         }
       ]
     }
-  ]
+  ],
+  "coverage": {
+    "procedure": {
+      "status": "addressed",
+      "claims": [
+        "steps"
+      ]
+    },
+    "setup": {
+      "status": "addressed",
+      "claims": [
+        "setup"
+      ]
+    },
+    "parameters": {
+      "status": "addressed",
+      "claims": [
+        "dwell"
+      ]
+    },
+    "data_split": {
+      "status": "addressed",
+      "claims": [
+        "cohort"
+      ]
+    },
+    "comparisons": {
+      "status": "addressed",
+      "claims": [
+        "compare"
+      ]
+    },
+    "reproduction_limits": {
+      "status": "limited",
+      "claims": [],
+      "reason": "需本批回零校准记录才能重做仪器校准。"
+    }
+  }
 }

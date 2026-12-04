@@ -1,43 +1,35 @@
-"""Prepare the tabular teaching examples in a writable directory. No external dependencies."""
+"""Materialize the synthetic demo in a new workspace directory."""
 import argparse
 import csv
 import json
-import shutil
 from pathlib import Path
+from shutil import copyfile
 
 
-def prepare(destination):
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("new_work_dir", type=Path)
+    args = parser.parse_args()
     source = Path(__file__).resolve().parent
-    destination = destination.resolve()
-    if destination == source or source in destination.parents:
-        raise ValueError("use a new working directory outside the installed examples")
-    tables = json.loads((source / "tables.json").read_text(encoding="utf-8"))
-    names = ("index.tsv", "revision.tsv", "input/timing.csv", "input/figure-index.tsv")
-    if set(tables) != set(names):
-        raise ValueError("example table names differ from the bundled example inventory")
-    for name in names:
-        rows = tables[name]
-        if not rows or not all(isinstance(row, list) and len(row) == len(rows[0])
-                               and all(isinstance(cell, str) for cell in row) for row in rows):
-            raise ValueError("invalid row in " + name)
-    destination.mkdir(parents=True, exist_ok=False)
-    shutil.copytree(source / "input", destination / "input")
-    for template in source.iterdir():
-        if template.is_file() and template.suffix in {".md", ".json"} and template.name != "tables.json":
-            shutil.copyfile(template, destination / template.name)
-    for name in names:
-        path = destination / name
-        with path.open("w", encoding="utf-8", newline="") as handle:
-            csv.writer(handle, delimiter="," if name.endswith(".csv") else "\t",
-                       lineterminator="\n").writerows(tables[name])
-    return destination
+    work = args.new_work_dir.resolve()
+    if source.parent == work or source.parent in work.parents:
+        parser.error("choose a workspace outside the installed Skill")
+    data = json.loads((source / "tables.json").read_text(encoding="utf-8"))
+    work.mkdir(parents=True, exist_ok=False)
+    for group in ("input", "output"):
+        destination = work / group
+        destination.mkdir()
+        for entry in sorted((source / group).iterdir()):
+            if entry.is_file():
+                copyfile(entry, destination / entry.name)
+    for name in ("ledger.json", "marked.md"):
+        copyfile(source / name, work / name)
+    for name, rows in data.items():
+        target = work / name
+        with target.open("w", encoding="utf-8", newline="") as handle:
+            csv.writer(handle, delimiter="\t" if target.suffix == ".tsv" else ",").writerows(rows)
+    print(work)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("destination", type=Path, help="new directory for these examples")
-    args = parser.parse_args()
-    try:
-        print(prepare(args.destination))
-    except (OSError, ValueError) as exc:
-        parser.exit(1, "example setup: %s\n" % exc)
+    main()

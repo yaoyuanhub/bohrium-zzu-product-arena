@@ -1,2 +1,0 @@
-run=PILOT voltage=5 mV
-run=R17 voltage=5 mV

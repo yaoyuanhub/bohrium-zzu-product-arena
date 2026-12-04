@@ -1,316 +1,220 @@
-"""Inspect a case's output contract and check explicit, mechanical constraints.
-
-Python 3.8+, standard library. No output files are created or modified.
-Exit 1 for mechanical errors, 0 otherwise. Always read 'manual' before delivery.
-"""
-
+"""Inspect case-defined result contracts and validate their mechanical subset."""
 import argparse
-import json
-import operator
 import re
-import sys
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
+
+from common import cli, escape, load, pointer_value, relative
+
+TYPES = {"object": (dict,), "array": (list,), "string": (str,), "integer": (int,),
+         "number": (int, float), "boolean": (bool,), "null": (type(None),)}
+KEYWORDS = {"$schema", "$id", "title", "description", "$comment", "examples", "default",
+            "type", "required", "properties", "items", "enum", "const", "additionalProperties",
+            "minLength", "maxLength", "minItems", "maxItems", "pattern",
+            "minimum", "maximum", "format", "x-artifact"}
+SCHEMA_SHAPE = KEYWORDS - {"title", "description", "default", "examples", "format", "$comment"}
+PATH_FORMATS = {"artifact-path", "relative-artifact-path", "relative-path"}
 
 
-KINDS = {"object", "array", "string", "integer", "number", "boolean", "null"}
-ARTIFACT_FORMAT = "relative-artifact-path"
-TEMPLATE_PATHS = {"relative artifact path", "relative editable artifact path",
-                  "relative output artifact path"}
-ANNOTATIONS = {"title", "description", "examples", "default", "$comment"}
-SCHEMA_KEYS = {"type", "required", "properties", "items", "additionalProperties",
-               "enum", "const", "format", "minLength", "maxLength", "minItems", "maxItems"}
-
-
-def load_json(path):
-    def unique(pairs):
-        obj = {}
-        for key, value in pairs:
-            if key in obj:
-                raise ValueError("duplicate JSON key: " + key)
-            obj[key] = value
-        return obj
-
-    def invalid(value):
-        raise ValueError("invalid JSON number: " + value)
-
-    with path.open(encoding="utf-8-sig") as handle:
-        return json.load(handle, object_pairs_hook=unique, parse_constant=invalid)
-
-
-def child(pointer, token):
-    return pointer + "/" + str(token).replace("~", "~0").replace("/", "~1")
-
-
-def pointer_value(root, pointer):
-    if not pointer.startswith("/") or re.search(r"~(?![01])", pointer):
-        raise ValueError("expected JSON Pointer such as /manuscript or /artifacts/0")
-    for token in pointer[1:].split("/"):
-        key = token.replace("~1", "/").replace("~0", "~")
-        if isinstance(root, list) and re.fullmatch(r"0|[1-9][0-9]*", key):
-            root = root[int(key)]
-        elif isinstance(root, dict):
-            root = root[key]
-        else:
-            raise ValueError("pointer does not select a result field")
-    return root
-
-
-def show(value):
-    return json.dumps(value, ensure_ascii=False)
-
-
-def is_type(value, kind):
-    if kind == "integer":
-        return type(value) is int or (type(value) is float and value.is_integer())
-    if kind == "number":
-        return type(value) in (int, float)
-    return type(value) is {"object": dict, "array": list, "string": str,
-                           "boolean": bool, "null": type(None)}[kind]
-
-
-def same(a, b):
-    # JSON equates 1 with 1.0, but distinguishes false from 0 even inside arrays.
-    if type(a) in (int, float) and type(b) in (int, float):
-        return a == b
+def same_value(a, b):
     if type(a) is not type(b):
         return False
-    if isinstance(a, list):
-        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
     if isinstance(a, dict):
-        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+        return a.keys() == b.keys() and all(same_value(a[key], b[key]) for key in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same_value(x, y) for x, y in zip(a, b))
     return a == b
 
 
-def field_names(value):
-    return isinstance(value, list) and all(isinstance(x, str) and x for x in value)
+def schema_like(node):
+    if not isinstance(node, dict):
+        return False
+    if {"$schema", "$ref", "allOf", "oneOf", "anyOf", "properties", "required"} & node.keys():
+        return True
+    kind = node.get("type")
+    if isinstance(kind, list):
+        return bool(kind) and all(isinstance(k, str) and k in TYPES for k in kind)
+    return isinstance(kind, str) and kind in TYPES or any(
+        key in node for key in ("enum", "const", "items", "additionalProperties"))
 
 
-def template(value):
-    if isinstance(value, dict):
-        return {"type": "object", "required": list(value),
-                "properties": {k: template(v) for k, v in value.items()}}
-    if isinstance(value, list) and len(value) == 1:
-        return {"type": "array", "items": template(value[0])}
-    if value == []:
-        return {"type": "array"}
-    if isinstance(value, str):
-        spec = value.strip()
-        if spec in KINDS:
-            return {"type": spec}
-        if spec in TEMPLATE_PATHS:
-            return {"type": "string", "format": ARTIFACT_FORMAT}
-        if spec == "array of records":
-            return {"type": "array", "items": {"type": "object"}}
-        if re.fullmatch(r"[\w-]+(?:\s*\|\s*[\w-]+)+", spec):
-            values = [v.strip() for v in spec.split("|")]
-            if all(v in KINDS for v in values):
-                return {"type": values}
-            return {"enum": values}
-    return {"description": show(value)}
+def schema_for(template):
+    if schema_like(template):
+        return template
+    if isinstance(template, dict):
+        if not template:
+            return {"type": "object"}
+        return {"type": "object", "required": list(template),
+                "properties": {key: schema_for(value) for key, value in template.items()}}
+    if isinstance(template, list):
+        if len(template) == 1:
+            return {"type": "array", "items": schema_for(template[0])}
+        node = {"type": "array"}
+        if template:
+            node["x-template-review"] = "array with multiple examples"
+        return node
+    if template is None:
+        return {"x-template-review": "null example, allowed types need confirmation"}
+    for name, values in TYPES.items():
+        if type(template) in values:
+            return {"type": name}
+    raise ValueError("unsupported template value")
 
 
-def normalize(contract, manual):
-    """Disambiguate the supported local conventions. Never impose a default status."""
-    if isinstance(contract, bool):
-        return contract, []
-    # A bare list may be natural-language instructions. Only unambiguous
-    # identifier lists are treated as field lists without a required_fields key.
-    if field_names(contract) and all(re.fullmatch(r"[\w.-]+", k) for k in contract):
-        return {"type": "object", "required": contract}, []
-    if not isinstance(contract, dict) or not contract:
-        manual.append("核读 task.md 与原始 output_contract（缺省或未结构化）: " + show(contract))
-        return {}, []
-    if "required_fields" in contract:
-        names = contract["required_fields"]
-        if not field_names(names):
-            manual.append("人工解释 required_fields: " + show(contract))
-            return {}, []
-        props = {k: template(contract[k]) for k in names if k in contract}
-        for k, value in contract.items():
-            if k not in names and k != "required_fields":
-                manual.append(k + ": " + show(value))
-        return {"type": "object", "required": names, "properties": props}, []
-    if "schema" in contract and "case_id" not in contract:
-        manual.extend(k + ": " + show(v) for k, v in contract.items() if k != "schema")
-        return normalize(contract["schema"], manual)
-    if ("required" in contract or isinstance(contract.get("properties"), dict)
-            or "type" in contract or any(k.startswith("$") for k in contract)
-            or set(contract) & {"allOf", "anyOf", "oneOf", "not", "if", "const", "enum"}):
-        return contract, []
-    if isinstance(contract.get("filename"), str) and "case_id" not in contract:
-        manual.extend(k + ": " + show(v) for k, v in contract.items() if k != "filename")
-        return {"type": "object"}, [contract["filename"]]
-    # Templates describe output field names. For unrecognised prose-only maps,
-    # do not invent output fields from instruction headings.
-    if "case_id" in contract or any(isinstance(v, str) and
-                                     (v.strip() in KINDS or v.strip() in TEMPLATE_PATHS)
-                                     for v in contract.values()):
-        return template(contract), []
-    manual.append("人工判读字段及自然语言要求: " + show(contract))
-    return {}, []
+def contract(case):
+    if not isinstance(case, dict) or "case_id" not in case:
+        raise ValueError("case requires case_id")
+    value = case.get("output_contract")
+    manual = []
+    if not isinstance(value, dict) or not value:
+        return {}, ["read the original output contract and task requirements"], value
+    if schema_like(value):
+        return value, manual, value
+    for key in ("schema", "result_schema", "json_schema", "result_template", "template", "result"):
+        if isinstance(value.get(key), dict):
+            extras = sorted(set(value) - {key})
+            if extras:
+                manual.append("read contract wrapper fields: " + ", ".join(extras))
+            return schema_for(value[key]), manual, value
+    if any(key in value for key in ("fields", "instructions", "requirements", "artifacts",
+                                     "required_files", "output_paths", "result_json")):
+        return {}, ["interpret descriptive contract fields directly: " + ", ".join(sorted(value))], value
+    return schema_for(value), manual, value
 
 
-def describe(rule, pointer, manual):
-    """Locate unsupported keywords even when inspecting with no result available."""
-    place = pointer or "(root)"
-    if isinstance(rule, bool):
+def check_schema(schema, value, at, errors, manual, paths):
+    def error(message):
+        errors.append({"at": at, "error": message})
+
+    def review(message):
+        manual.append({"at": at, "reason": message})
+
+    if isinstance(schema, bool):
+        if not schema:
+            error("schema disallows this value")
         return
-    if not isinstance(rule, dict):
-        manual.append(place + " schema: " + show(rule))
+    if not isinstance(schema, dict):
+        review("non-object schema")
         return
-    for key, val in rule.items():
-        if key in {"description", "$comment"} or key not in (SCHEMA_KEYS | ANNOTATIONS):
-            manual.append(place + " " + key + ": " + show(val))
-        elif key == "format" and val != ARTIFACT_FORMAT:
-            manual.append(place + " format: " + show(val))
-        elif key == "type":
-            kinds = val if isinstance(val, list) else [val]
-            if not kinds or any(not isinstance(k, str) or k not in KINDS for k in kinds):
-                manual.append(place + " type: " + show(val))
-        elif key == "required" and not field_names(val):
-            manual.append(place + " required: " + show(val))
-        elif key == "properties":
-            if isinstance(val, dict):
-                for name, sub in val.items():
-                    describe(sub, child(pointer, name), manual)
-            else:
-                manual.append(place + " properties: " + show(val))
-        elif key in {"items", "additionalProperties"}:
-            describe(val, child(pointer, "*"), manual)
-        elif key == "enum" and not isinstance(val, list):
-            manual.append(place + " enum: " + show(val))
-        elif key in {"minItems", "maxItems", "minLength", "maxLength"} and (
-                type(val) is not int or val < 0):
-            manual.append(place + " " + key + ": " + show(val))
-
-
-def check_artifact(value, root):
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError("expected a nonempty output-relative file path")
-    portable = PureWindowsPath(value)
-    if portable.anchor or ".." in portable.parts or ":" in value or "\x00" in value:
-        raise ValueError("expected a contained relative path: " + value)
-    path = (root / value).resolve(strict=True)
-    path.relative_to(root)
-    if not path.is_file():
-        raise ValueError("not a regular file: " + value)
-    with path.open("rb") as handle:
-        if not handle.read(1):
-            raise ValueError("empty artifact: " + value)
-
-
-def verify(rule, value, pointer, errors, artifact):
-    place = pointer or "(root)"
-    if rule is False:
-        errors.append(place + ": value forbidden by schema")
-    if not isinstance(rule, dict):
-        return
-    kinds = rule.get("type", [])
-    if not isinstance(kinds, list):
-        kinds = [kinds]
-    if kinds and all(isinstance(k, str) and k in KINDS for k in kinds):
-        if not any(is_type(value, k) for k in kinds):
-            errors.append(place + ": expected type " + show(kinds))
+    extras = sorted(set(schema) - KEYWORDS - {"x-template-review"})
+    if extras:
+        review("unsupported schema keywords: " + ", ".join(extras))
+    if "x-template-review" in schema:
+        review(schema["x-template-review"])
+    if "type" in schema:
+        kind = schema["type"]
+        kinds = [kind] if isinstance(kind, str) else kind
+        if not isinstance(kinds, list) or not kinds or any(not isinstance(k, str) or k not in TYPES for k in kinds):
+            review("unknown schema type")
+        elif not any(type(value) in TYPES[k] for k in kinds):
+            error("expected " + " or ".join(kinds))
             return
-    if isinstance(rule.get("enum"), list) and not any(same(value, v) for v in rule["enum"]):
-        errors.append(place + ": outside enum " + show(rule["enum"]))
-    if "const" in rule and not same(value, rule["const"]):
-        errors.append(place + ": differs from const")
+    if "const" in schema and not same_value(value, schema["const"]):
+        error("value does not match const")
+    if "enum" in schema:
+        if not isinstance(schema["enum"], list):
+            review("enum must be an array")
+        elif not any(same_value(value, candidate) for candidate in schema["enum"]):
+            error("value is outside enum")
+    fmt = schema.get("format")
+    if schema.get("x-artifact") is True or isinstance(fmt, str) and fmt in PATH_FORMATS:
+        paths.add(at)
+    elif fmt:
+        review("interpret format: " + str(fmt))
     if isinstance(value, dict):
-        required = rule.get("required", [])
-        if field_names(required):
-            errors.extend(child(pointer, k) + ": required" for k in required if k not in value)
-        props = rule.get("properties", {})
-        if isinstance(props, dict):
-            # Unknown pattern rules can explicitly allow a key. Defer additional
-            # property judgments in that case instead of rejecting a valid result.
-            extra = True if "patternProperties" in rule else rule.get("additionalProperties", True)
-            for k, v in value.items():
-                verify(props.get(k, extra), v, child(pointer, k), errors, artifact)
-    if isinstance(value, list) and "items" in rule and "prefixItems" not in rule:
-        for i, v in enumerate(value):
-            verify(rule["items"], v, child(pointer, i), errors, artifact)
-    if isinstance(value, (list, str)):
-        suffix = "Items" if isinstance(value, list) else "Length"
-        for prefix, compare in (("min", operator.lt), ("max", operator.gt)):
-            bound = rule.get(prefix + suffix)
-            if type(bound) is int and bound >= 0 and compare(len(value), bound):
-                errors.append(place + ": violates " + prefix + suffix + "=" + str(bound))
-    if rule.get("format") == ARTIFACT_FORMAT and isinstance(value, str):
-        artifact(place, value)
-
-
-def run(args):
-    case = load_json(args.case)
-    if not isinstance(case, dict):
-        raise ValueError("case input must be an object")
-    manual, errors = [], []
-    case_id = case.get("case_id", case.get("id"))
-    if "case_id" not in case:
-        manual.append("原输入仅给 id 或无标识，核对原标识与 task.md。")
-    if case_id is None:
-        errors.append("missing input identifier")
-    rule, files = normalize(case.get("output_contract"), manual)
-    describe(rule, "", manual)
-    report = {"case_id": case_id, "errors": errors, "manual": manual,
-              "scope": "核对 task.md、科学事实、可编辑性、版面及实际预览须回看产物。"}
-    if args.command == "inspect":
-        report.update(status="errors" if errors else "inspected", rules=rule, output_files=files)
-        return report
-
-    result = load_json(args.result)
-    if not isinstance(result, dict):
-        raise ValueError("result must be an object")
-    if "case_id" not in result or not same(case_id, result["case_id"]):
-        errors.append("/case_id: missing or differs from input identifier")
-    root = args.output_root.resolve(strict=True)
-    if not root.is_dir():
-        raise ValueError("output root is not a directory")
-
-    def artifact(place, value):
-        try:
-            check_artifact(value, root)
-        except (ValueError, OSError, RuntimeError) as exc:
-            errors.append(place + ": " + str(exc))
-
-    verify(rule, result, "", errors, artifact)
-    for filename in files:
-        artifact("filename", filename)
-    for pointer in args.artifact:
-        try:
-            selected = pointer_value(result, pointer)
-        except (ValueError, KeyError, IndexError) as exc:
-            errors.append(pointer + ": " + str(exc))
-            continue
-        if isinstance(selected, list):
-            for i, name in enumerate(selected):
-                artifact(child(pointer, i), name)
+        required = schema.get("required", [])
+        properties = schema.get("properties", {})
+        if not isinstance(properties, dict) or not isinstance(required, list) or any(
+                not isinstance(k, str) for k in required):
+            review("malformed properties or required")
+            return
+        for key in required:
+            if key not in value:
+                errors.append({"at": at + "/" + escape(key), "error": "required field missing"})
+        for key, item in value.items():
+            child = properties.get(key, schema.get("additionalProperties", True))
+            check_schema(child, item, at + "/" + escape(key), errors, manual, paths)
+    if isinstance(value, (str, list)):
+        limits = ("minLength", "maxLength") if isinstance(value, str) else ("minItems", "maxItems")
+        for i, key in enumerate(limits):
+            if key not in schema:
+                continue
+            bound = schema[key]
+            if type(bound) is not int or bound < 0:
+                review("invalid " + key)
+            elif (len(value) < bound if i == 0 else len(value) > bound):
+                error("does not satisfy " + key)
+    if isinstance(value, list) and "items" in schema:
+        if isinstance(schema["items"], (dict, bool)):
+            for i, item in enumerate(value):
+                check_schema(schema["items"], item, at + "/" + str(i), errors, manual, paths)
         else:
-            artifact(pointer, selected)
-    report["status"] = "errors" if errors else ("needs_review" if manual else "mechanical_ok")
-    return report
+            review("tuple or malformed items")
+    if isinstance(value, str) and "pattern" in schema:
+        try:
+            if not re.search(schema["pattern"], value):
+                error("does not satisfy pattern")
+        except (TypeError, re.error):
+            review("unsupported pattern")
+    if type(value) in (int, float):
+        for key in ("minimum", "maximum"):
+            bound = schema.get(key)
+            if key in schema and type(bound) not in (int, float):
+                review("invalid " + key)
+            elif bound is not None and (value < bound if key == "minimum" else value > bound):
+                error("does not satisfy " + key)
+
+
+def check(case, result, root, pointers):
+    schema, notes, _ = contract(case)
+    manual = [{"at": "", "reason": note} for note in notes]
+    errors, paths = [], set(pointers)
+    if not isinstance(result, dict):
+        return {"errors": [{"at": "", "error": "result must be a JSON object"}],
+                "manual": manual, "status": "errors"}
+    if "case_id" not in result or not same_value(case["case_id"], result["case_id"]):
+        errors.append({"at": "/case_id", "error": "must preserve original case_id value and type"})
+    check_schema(schema, result, "", errors, manual, paths)
+    for pointer in sorted(paths):
+        try:
+            values = pointer_value(result, pointer)
+            if isinstance(values, str):
+                values = [values]
+            if not isinstance(values, list):
+                raise ValueError("artifact requires a relative path string or list of strings")
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            errors.append({"at": pointer, "error": "artifact field: " + str(exc)})
+            continue
+        for i, value in enumerate(values):
+            try:
+                with relative(root, value).open("rb") as handle:
+                    if not handle.read(1):
+                        raise ValueError("empty artifact")
+            except (OSError, ValueError, TypeError) as exc:
+                errors.append({"at": pointer if isinstance(pointer_value(result, pointer), str)
+                               else pointer + "/" + str(i), "error": str(exc), "path": value})
+    return {"errors": errors, "manual": manual,
+            "status": "errors" if errors else "needs_review" if manual else "mechanical_ok"}
 
 
 def main():
-    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
-    inspect = commands.add_parser("inspect", help="list mechanical rules and manual requirements")
-    inspect.add_argument("case", type=Path)
-    check = commands.add_parser("check", help="check a result, never modify its status or files")
-    check.add_argument("case", type=Path)
-    check.add_argument("result", type=Path)
-    check.add_argument("--output-root", required=True, type=Path)
-    check.add_argument("--artifact", action="append", default=[], metavar="POINTER",
-                       help="result JSON Pointer selecting a relative output path or list of paths")
+    subs = parser.add_subparsers(dest="action", required=True)
+    inspect = subs.add_parser("inspect")
+    inspect.add_argument("case")
+    verify = subs.add_parser("check")
+    verify.add_argument("case")
+    verify.add_argument("result")
+    verify.add_argument("--output-root", required=True, type=Path)
+    verify.add_argument("--artifact", action="append", default=[])
     args = parser.parse_args()
-    try:
-        report = run(args)
-    except (OSError, ValueError, RecursionError) as exc:
-        report = {"status": "errors", "errors": [str(exc)], "manual": []}
-    print(json.dumps(report, ensure_ascii=False, indent=2))
-    return int(bool(report["errors"]))
+    case = load(args.case)
+    if args.action == "inspect":
+        schema, manual, original = contract(case)
+        return {"case_id": case["case_id"], "constraints": schema, "original": original,
+                "manual": manual + ["read task, semantic constraints, output filenames and previews"]}, 0
+    report = check(case, load(args.result), args.output_root, args.artifact)
+    return report, {"mechanical_ok": 0, "errors": 1, "needs_review": 3}[report["status"]]
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(cli(main))

@@ -1,1 +1,0 @@
-run=T stage=measure exposure=0.005 s

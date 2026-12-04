@@ -1,3 +1,4 @@
-stage=bench run=Q2 group=serial effective_workers=2 tasks=120
-stage=bench run=Q2 group=parallel effective_workers=6 tasks=120
-stage=pilot run=P group=parallel effective_workers=8 tasks=20
+run=R17 role=main phase=acquisition group=track status=completed configured_dwell=20 ms
+run=R17 role=main phase=acquisition group=track status=completed override dwell from 20 ms to 35 ms
+run=R17 role=main phase=acquisition group=track status=completed effective_dwell=0.035 s
+run=R170 role=pilot phase=acquisition group=track status=completed effective_dwell=35 ms

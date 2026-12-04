@@ -1,0 +1,87 @@
+{
+  "case_id": 17,
+  "output_contract": {
+    "type": "object",
+    "required": [
+      "case_id",
+      "status",
+      "deliverables",
+      "sources",
+      "changes",
+      "author_checks"
+    ],
+    "properties": {
+      "case_id": {
+        "type": "integer"
+      },
+      "status": {
+        "enum": [
+          "complete",
+          "partial",
+          "failed"
+        ]
+      },
+      "deliverables": {
+        "type": "object",
+        "required": [
+          "draft",
+          "parameter_table"
+        ],
+        "properties": {
+          "draft": {
+            "type": "string",
+            "minLength": 1,
+            "format": "artifact-path"
+          },
+          "parameter_table": {
+            "type": "string",
+            "minLength": 1,
+            "format": "artifact-path"
+          }
+        },
+        "additionalProperties": false
+      },
+      "sources": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "file",
+            "at",
+            "quote"
+          ],
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "at": {
+              "type": "string",
+              "minLength": 1
+            },
+            "quote": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "changes": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "author_checks": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "additionalProperties": false
+  }
+}

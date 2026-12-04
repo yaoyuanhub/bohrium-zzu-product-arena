@@ -1,84 +1,64 @@
-"""List the recorded consequences of a scoped correction without editing the manuscript."""
+"""Trace explicit correction dependencies in a TSV or CSV register."""
 import argparse
-import csv
-import json
-import sys
-from collections import defaultdict, deque
-from pathlib import Path
+import heapq
+from collections import defaultdict
+
+from common import cli, table
 
 
-def read_register(path):
-    columns = ["id", "kind", "depends_on", "scope", "location"]
-    kinds = {"source", "fact", "claim", "gap"}
-    entries = {}
-    with path.open(encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream, delimiter="\t")
-        if reader.fieldnames != columns:
-            raise ValueError("expected tab-separated columns: " + ", ".join(columns))
-        for row in reader:
-            if None in row or None in row.values():
-                raise ValueError("wrong column count at line %d" % reader.line_num)
-            key, kind, parents, scope, location = (row[col].strip() for col in columns)
-            if not key or any(c.isspace() for c in key) or key in entries:
-                raise ValueError("empty, repeated, or spaced id at line %d" % reader.line_num)
-            if kind not in kinds or not scope or not location:
-                raise ValueError("missing scope, location or valid kind at " + key)
-            dependencies = parents.split()
-            if len(set(dependencies)) != len(dependencies):
-                raise ValueError("repeated dependency at " + key)
-            entries[key] = dict(id=key, kind=kind, depends_on=dependencies, scope=scope,
-                                location=location)
-    return entries
-
-
-def affected(entries, changed):
-    children = defaultdict(list)
-    remaining = {}
-    for key, row in entries.items():
-        for parent in row["depends_on"]:
-            if parent not in entries:
-                raise ValueError("unknown dependency %s at %s" % (parent, key))
+def traverse(register, seeds):
+    header, rows = table(register)
+    fields = {"id", "kind", "depends_on", "scope", "location"}
+    if fields - set(header):
+        raise ValueError("missing register columns: " + ", ".join(sorted(fields - set(header))))
+    by_id, children, upstream = {}, defaultdict(list), {}
+    for index, row in rows:
+        key = row["id"]
+        if not key or key.split() != [key] or key in by_id:
+            raise ValueError("invalid or repeated ID at logical row " + str(index))
+        if not all(row[field].strip() for field in ("kind", "scope", "location")):
+            raise ValueError("kind, scope and location required at logical row " + str(index))
+        by_id[key] = dict(row, row=index)
+        parents = row["depends_on"].split()
+        if len(set(parents)) != len(parents):
+            raise ValueError("repeat dependency for " + key)
+        upstream[key] = parents
+        for parent in parents:
             children[parent].append(key)
-        remaining[key] = len(row["depends_on"])
-    missing = sorted(changed - entries.keys())
-    if missing:
-        raise ValueError("unknown changed id(s): " + ", ".join(missing))
-    ready = deque(key for key in entries if not remaining[key])
-    reached = set(changed)
-    review = []
-    visited = 0
-    while ready:
-        key = ready.popleft()
-        visited += 1
-        if key in reached:
-            row = entries[key]
-            via = [parent for parent in row["depends_on"] if parent in reached]
-            review.append(dict(id=key, kind=row["kind"], scope=row["scope"],
-                               location=row["location"], explicitly_changed=key in changed, via=via))
+    unknown = (set(children) | set(seeds)) - set(by_id)
+    if unknown:
+        raise ValueError("unknown reference(s): " + ", ".join(sorted(unknown)))
+    pending = {key: len(deps) for key, deps in upstream.items()}
+    queue = [key for key, count in pending.items() if not count]
+    heapq.heapify(queue)
+    order, hits = [], {}
+    seed_set = set(seeds)
+    while queue:
+        key = heapq.heappop(queue)
+        order.append(key)
+        related = {key} if key in seed_set else set()
+        for parent in upstream[key]:
+            related.update(hits[parent])
+        hits[key] = related
         for child in children[key]:
-            if key in reached:
-                reached.add(child)
-            remaining[child] -= 1
-            if not remaining[child]:
-                ready.append(child)
-    if visited != len(entries):
-        raise ValueError("dependency cycle; check: " + ", ".join(k for k in entries if remaining[k]))
-    return review
+            pending[child] -= 1
+            if not pending[child]:
+                heapq.heappush(queue, child)
+    if len(order) != len(by_id):
+        raise ValueError("dependency cycle prevents ordering: " + ", ".join(
+            key for key in sorted(pending) if pending[key]))
+    return {"changed": [by_id[key] for key in sorted(seed_set)],
+            "affected": [dict(by_id[key], changed_via=sorted(hits[key])) for key in order
+                         if hits[key] and key not in seed_set]}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("register", type=Path)
-    parser.add_argument("--changed", action="append", required=True, help="scoped record id; repeatable")
+    parser.add_argument("register")
+    parser.add_argument("--changed", action="append", required=True)
     args = parser.parse_args()
-    try:
-        review = affected(read_register(args.register), set(args.changed))
-    except (OSError, ValueError, csv.Error) as exc:
-        print("impact: " + str(exc), file=sys.stderr)
-        return 2
-    print(json.dumps({"review": review}, ensure_ascii=False, indent=2))
-    return 0
+    return traverse(args.register, args.changed), 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(cli(main))

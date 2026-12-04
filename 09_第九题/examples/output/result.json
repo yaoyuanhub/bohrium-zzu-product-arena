@@ -1,0 +1,51 @@
+{
+  "case_id": 17,
+  "status": "partial",
+  "deliverables": {
+    "draft": "section.md",
+    "parameter_table": "parameters.md"
+  },
+  "sources": [
+    {
+      "file": "protocol.txt",
+      "at": "L1",
+      "quote": "往复轨迹；回到原点才保留每个部件的末次读数"
+    },
+    {
+      "file": "protocol.txt",
+      "at": "L2",
+      "quote": "固件 stage-demo；独立分析单位为部件"
+    },
+    {
+      "file": "run.txt",
+      "at": "L2",
+      "quote": "override dwell from 20 ms to 35 ms"
+    },
+    {
+      "file": "observations.csv",
+      "at": "R2C3",
+      "quote": "35"
+    },
+    {
+      "file": "registry.csv",
+      "at": "R2C1",
+      "quote": "summary"
+    },
+    {
+      "file": "protocol.txt",
+      "at": "L3",
+      "quote": "按部件标识纳入同批读数，未回零的部件排除"
+    },
+    {
+      "file": "protocol.txt",
+      "at": "L4",
+      "quote": "同一部件配对；差值为末次减初次"
+    }
+  ],
+  "changes": [
+    "按回零判据和正式运行归属整理新稿。"
+  ],
+  "author_checks": [
+    "请提供本批回零校准记录，以复做仪器校准。"
+  ]
+}

@@ -1,356 +1,364 @@
-"""Read located source records and audit selected claims against the actual draft."""
+"""Read exact source locations and audit an evidence ledger against a draft."""
 import argparse
-import csv
-import json
 import re
-import sys
-from decimal import Decimal, InvalidOperation, localcontext
+from collections import Counter
+from decimal import Decimal, localcontext
 from pathlib import Path
 
-sys.dont_write_bytecode = True
-from run_identity import LocatedRecords, assess, identity_spans
+from common import (NUMBER, TABLES, cli, decimal, lexical, load, pointer_tokens, pointer_value,
+                    positive, quantity, read_text, relative, rows)
+from run_identity import attribution, mentions
 
-NUMBER = re.compile(r"(?<![0-9.])[+−-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+−-]?\d+)?(?!\d|\.\d)")
-OPS = {"sum", "difference", "ratio", "mean", "product", "percent"}
-
-
-def decode(path):
-    raw = path.read_bytes()
-    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return raw.decode("utf-16")
-    if b"\x00" in raw:
-        raise ValueError(f"binary file needs its native reader: {path.name}")
-    return raw.decode("utf-8-sig")
+LINE = re.compile(r"L([1-9]\d*)(?:-L([1-9]\d*))?")
+CELL = re.compile(r"R([1-9]\d*)C([1-9]\d*)")
+NUMBER_IN_TEXT = NUMBER.replace(r"\.\d*", r"\.\d+")
+NUMBER_END = r"(?!\d|\.\d|[eE][+\-−]?\d)"
+NUMBERS = re.compile(r"(?<![A-Za-z_\d.+\-−])(" + NUMBER_IN_TEXT + ")" + NUMBER_END)
+LOCATIONS = (ValueError, OSError, TypeError, KeyError, IndexError)
 
 
-def leaves(node, pointer=""):
-    if isinstance(node, dict):
-        for key, value in node.items():
-            escaped = key.replace("~", "~0").replace("/", "~1")
-            yield from leaves(value, pointer + "/" + escaped)
-    elif isinstance(node, list):
-        for index, value in enumerate(node):
-            yield from leaves(value, pointer + "/" + str(index))
-    else:
-        value = node if isinstance(node, str) else json.dumps(node, ensure_ascii=False)
-        yield "J" + pointer, value
+def location(path, at, text=None):
+    path = Path(path)
+    text = read_text(path) if text is None else text
+    if not isinstance(at, str):
+        raise ValueError("source location must be a string")
+    line = LINE.fullmatch(at)
+    if line:
+        lines = text.splitlines()
+        start, end = int(line[1]), int(line[2] or line[1])
+        if not start <= end <= len(lines):
+            raise ValueError("line location out of range: " + at)
+        quote = "\n".join(lines[start - 1:end])
+        return {"at": at, "selected": quote, "context": quote}
+    cell = CELL.fullmatch(at)
+    if cell:
+        if path.suffix.lower() not in TABLES:
+            raise ValueError("cell location requires CSV or TSV")
+        data = rows(path, text)
+        row, col = int(cell[1]), int(cell[2])
+        if not data or row > len(data) or col > len(data[row - 1]) or len(data[0]) != len(data[row - 1]):
+            raise ValueError("cell location outside a rectangular logical row: " + at)
+        header, record = data[0], data[row - 1]
+        if len(set(header)) != len(header) or "" in header:
+            raise ValueError("ambiguous table header: " + at)
+        return {"at": at, "selected": record[col - 1], "context": "\n".join(
+                "%s=%s" % pair for pair in zip(header, record)),
+                "fields": dict(zip(header, record)), "header": header, "row": record,
+                "column": header[col - 1]}
+    if at == "J" or at.startswith("J/"):
+        from common import escape, parse_json
+
+        obj = parse_json(text)
+        tokens = pointer_tokens(at[1:])
+        value = pointer_value(obj, at[1:])
+        parent_at = "".join("/" + escape(t) for t in tokens[:-1])
+        parent = pointer_value(obj, parent_at) if tokens else value
+        context = value if isinstance(value, dict) else parent
+        if not isinstance(context, dict) and tokens:
+            for stop in range(len(tokens) - 2, -1, -1):
+                enclosing = pointer_value(obj, "".join("/" + escape(t) for t in tokens[:stop]))
+                if isinstance(enclosing, dict):
+                    context = enclosing
+                    break
+        fields = {k: v for k, v in context.items() if type(v) in (str, int, float)} if isinstance(context, dict) else {}
+        return {"at": at, "selected": lexical(value), "context": lexical(context), "fields": fields}
+    raise ValueError("unknown locator; use L7, L7-L10, R2C5 or J/pointer")
 
 
-def records(path):
-    content = decode(path)
-    for i, line in enumerate(content.splitlines(), 1):
-        yield f"L{i}", line
-    ext = path.suffix.lower()
-    if ext == ".json":
-        yield from leaves(json.loads(content))
-    if ext in {".csv", ".tsv"}:
-        import io
-        reader = csv.reader(io.StringIO(content, newline=""), delimiter="," if ext == ".csv" else "\t")
-        for row, cells in enumerate(reader, 1):
-            for col, value in enumerate(cells, 1):
-                yield f"R{row}C{col}", value
+def source_record(root, source):
+    path = relative(root, source["file"])
+    if source.get("manual_source"):
+        if not isinstance(source.get("at"), str) or not source["at"].strip() or not isinstance(
+                source.get("quote"), str) or not source["quote"].strip():
+            raise ValueError("manual_source requires precise location and nonempty transcription")
+        return None
+    record = location(path, source["at"])
+    quote = source["quote"]
+    if not isinstance(quote, str) or not quote.strip() or quote not in record["selected"]:
+        raise ValueError("quote is absent from the exact location")
+    return record
 
 
-def print_records(args):
-    terms = [s.casefold() for s in args.find]
-    found = 0
-    for loc, value in records(args.file):
-        if args.at and args.at != loc:
-            continue
-        if terms and not any(s in (loc + " " + value).casefold() for s in terms):
-            continue
-        if found >= args.limit:
-            print("more matches available; narrow --find or use --at", file=sys.stderr)
-            break
-        print(json.dumps({"at": loc, "value": value}, ensure_ascii=False))
-        found += 1
-    if found == 0:
-        raise ValueError("no matching record")
+def exact_number(text, token):
+    pattern = r"(?<![A-Za-z_\d.+\-−])" + re.escape(str(token)) + NUMBER_END
+    return re.search(pattern, text) is not None
 
 
-def candidates(path, keys):
-    """Return explicitly labelled values. The surrounding record preserves run context."""
-    aliases = {key.casefold().replace("-", "_") for key in keys}
-    if path.suffix.lower() == ".json":
-        for loc, value in leaves(json.loads(decode(path))):
-            key = loc.rsplit("/", 1)[-1].replace("~1", "/").replace("~0", "~")
-            if key.casefold().replace("-", "_") in aliases:
-                yield loc, key, value, loc
-        return
-    if path.suffix.lower() in {".csv", ".tsv"}:
-        import io
-        sep = "," if path.suffix.lower() == ".csv" else "\t"
-        rows = csv.reader(io.StringIO(decode(path), newline=""), delimiter=sep)
-        header = next(rows, [])
-        columns = [i for i, h in enumerate(header) if h.strip().casefold().replace("-", "_") in aliases]
-        for r, row in enumerate(rows, 2):
-            for i in columns:
-                if i < len(row):
-                    yield f"R{r}C{i+1}", header[i], row[i], dict(zip(header, row))
-        return
-    # Explicitly named scalars in assignments, dictionary-like configs and CLI flags.
-    alternatives = "|".join("[-_]".join(re.escape(part) for part in re.split("[-_]", key))
-                            for key in keys)
-    pattern = re.compile(r"(?<![\w.-])(?:(?:--(?P<flag>" + alternatives +
-                         r")(?:=|\s+))|(?P<key>" + alternatives + r")\s*[:=]\s*)"
-                         r"(?P<v>\"[^\"\n]*\"|'[^'\n]*'|[^\s,;#\]\}]+)", re.I)
-    section = ""
-    for i, line in enumerate(decode(path).splitlines(), 1):
-        clean = line.strip()
-        if not clean or clean.startswith(("#", ";", "//")):
-            continue
-        if re.fullmatch(r"\[[^\]]+\]", clean):
-            section = clean
-        for match in pattern.finditer(line):
-            yield f"L{i}", match["flag"] or match["key"], match["v"], (section + " " + line).strip()
+def measure_in(text, value, unit):
+    if not unit:
+        pattern = r"(?<![A-Za-z_\d.+\-−])" + re.escape(str(value)) + NUMBER_END + (
+            r"(?![A-Za-zµμ%/·])"
+            r"(?!\s*(?:ms|us|µs|μs|ns|s|min|h|mm|cm|µm|μm|m|nm|mV|V|µV|μV|Hz|kHz|MHz|%|pp)"
+            r"(?=$|[\s,.;:，。)/·^²³]))")
+        return re.search(pattern, text) is not None
+    pattern = (r"(?<![A-Za-z_\d.+\-−])" + re.escape(str(value)) + r"\s*" +
+               re.escape(unit) + r"(?![A-Za-z_\d/·*^²³-]|\s*[/·*^×])")
+    return re.search(pattern, text) is not None
 
 
-def align(args):
-    require(args.limit > 0 and all(k.strip() for k in args.key), "empty key or bad limit")
-    matches, skipped, issues = [], 0, []
-    for path in args.files:
-        try:
-            for loc, key, value, context in candidates(path, args.key):
-                if len(matches) >= args.limit:
-                    skipped += 1
-                    continue
-                matches.append({"file": str(path), "at": loc, "key": key,
-                                "value": value, "context": context})
-        except (OSError, ValueError, csv.Error) as exc:
-            issues.append({"file": str(path), "error": str(exc)})
-    values = sorted({m["value"] for m in matches})
-    print(json.dumps({"matches": matches, "distinct_shown": values, "omitted": skipped,
-                      "read_errors": issues}, ensure_ascii=False, indent=2))
-    return 1 if issues or not matches else 0
+def verify_numbers(claim, records, errors, manual):
+    text = claim["text"]
+    bound = set()
+    leaf_refs = set()
 
+    def quote_of(entry):
+        ref = entry.get("ref")
+        if type(ref) is not int or not 1 <= ref <= len(claim["sources"]):
+            raise ValueError("source reference out of range")
+        leaf_refs.add(ref)
+        if ref not in records:
+            manual.append("source %s needs manual numeric verification" % ref)
+            return None
+        return claim["sources"][ref - 1]["quote"]
 
-def require(ok, message):
-    if not ok:
-        raise ValueError(message)
+    def sized_source(entry):
+        quote = quote_of(entry)
+        value = entry["source"]
+        unit = entry.get("source_unit", "")
+        record = records.get(entry["ref"], {})
+        if quote is not None and not measure_in(quote, value, unit):
+            header_unit = unit and record.get("column", "").endswith(("(" + unit + ")", "[" + unit + "]"))
+            if not (header_unit and measure_in(quote, value, "")):
+                raise ValueError("source quantity absent from its quote or unit-bearing table header")
+        return quantity(value, unit)
 
+    def written(entry, unit_aware=False):
+        phrase = entry.get("phrase", text)
+        if not isinstance(phrase, str) or phrase not in text:
+            raise ValueError("written phrase is absent from the claim")
+        value = entry["written"]
+        unit = entry.get("written_unit", "")
+        if not (measure_in(phrase, value, unit) if unit_aware else exact_number(phrase, value)):
+            raise ValueError("written number, sign or unit is absent from the claim phrase")
+        bound.add(str(value))
+        return value, unit
 
-def nonempty(record, key):
-    val = record[key]
-    require(isinstance(val, str) and val.strip(), f"{key} needs nonempty text")
-    return val
+    def exact(entry):
+        value, _ = written(entry)
+        quote = quote_of(entry)
+        source = entry["source"]
+        required = entry.get("requires", [])
+        required = [required] if isinstance(required, str) else required
+        if decimal(value) != decimal(source):
+            raise ValueError("numeric values differ")
+        if quote is not None and (not exact_number(quote, source) or any(
+                fragment not in quote for fragment in required)):
+            raise ValueError("source number or required literal absent from quote")
 
+    def equal_quantity(entry):
+        value, unit = written(entry, True)
+        if quantity(value, unit) != sized_source(entry):
+            raise ValueError("quantities differ in dimension or signed value")
 
-def source_row(root, source, cache):
-    rel = Path(nonempty(source, "file"))
-    require(not rel.is_absolute(), "use a relative source file")
-    path = (root / rel).resolve()
-    require(root in path.parents, "source outside evidence root")
-    if path not in cache:
-        cache[path] = dict(records(path))
-    loc = nonempty(source, "at")
-    require(loc in cache[path], f"{rel} {loc}: location missing")
-    quote = nonempty(source, "quote")
-    require(quote in cache[path][loc], f"{rel} {loc}: quotation mismatch")
-    return quote
-
-
-def literal_number(raw, text):
-    require(isinstance(raw, str) and NUMBER.fullmatch(raw), "number must be a quoted decimal literal")
-    normalized = raw.replace("−", "-")
-    require(any(m.group().replace("−", "-") == normalized for m in NUMBER.finditer(text)),
-            f"numeric token {raw!r} absent")
-    return Decimal(normalized)
-
-
-# Multipliers are powers of ten relative to each listed base unit.
-# Offset units, compound units, counts and percentages need a human interpretation.
-UNIT_SCALES = {
-    "time": {"s": 0, "ms": -3, "µs": -6, "μs": -6, "us": -6, "ns": -9},
-    "length": {"m": 0, "cm": -2, "mm": -3, "µm": -6, "μm": -6, "um": -6, "nm": -9},
-    "frequency": {"Hz": 0, "kHz": 3, "MHz": 6, "GHz": 9},
-    "voltage": {"V": 0, "mV": -3, "µV": -6, "μV": -6, "uV": -6},
-}
-
-
-def physical_quantity(raw, unit, passage):
-    value = literal_number(raw, passage)
-    require(isinstance(unit, str) and unit, "unit needs an explicit symbol")
-    token = (r"(?<![\d.eE+-])" + re.escape(raw.replace("−", "-"))
-             + r"[ \t\u00a0\u202f]*" + re.escape(unit)
-             + r"(?![a-zA-Z\dµμ²³⁰¹⁴-⁹⁻⁺%]|[ \t]*(?:[/·⋅×*^]|per\b|[-+]\d)"
-             + r"|\s+[A-Za-zµμ]+(?:[-+]\d|\^|[⁻⁺²³⁰¹⁴-⁹]))")
-    require(re.search(token, passage.replace("−", "-")) is not None,
-            f"quantity {raw} {unit} absent or non-scalar")
-    for dimension, scales in UNIT_SCALES.items():
-        if unit in scales:
-            sign, digits, exponent = value.as_tuple()
-            normalized = Decimal((sign, digits, exponent + scales[unit]))
-            return dimension, normalized
-    raise ValueError(f"unsupported unit {unit!r}; verify its definition manually")
-
-
-def compute(op, values):
-    if op in {"difference", "ratio", "percent"}:
-        require(len(values) == 2, f"{op} takes two operands")
-        a, b = values
-        if op == "difference":
-            return a - b
-        require(b != 0, "zero denominator")
-        return (a / b) * (100 if op == "percent" else 1)
-    if op in {"sum", "mean"}:
-        return sum(values) / (len(values) if op == "mean" else 1)
-    if op == "product":
-        result = Decimal(1)
-        for v in values:
-            result *= v
-        return result
-    raise ValueError("unknown calculation")
-
-
-def check_claim(claim, root, draft, cache, contexts):
-    passage = nonempty(claim, "text")
-    require(draft.count(passage) == 1, "passage must occur exactly once in draft")
-    sources = claim["sources"]
-    require(isinstance(sources, list) and sources, "no sources")
-    quotes = [source_row(root, item, cache) for item in sources]
-    data_refs = set()
-
-    def quoted(binding, measurement=True):
-        n = binding["ref"]
-        require(type(n) is int and 1 <= n <= len(quotes), "source ref is 1-based")
-        if measurement:
-            data_refs.add(n - 1)
-        quote = quotes[n - 1]
-        for cue in binding.get("requires", []):
-            require(isinstance(cue, str) and cue and cue in quote, f"source context missing: {cue!r}")
-            if re.fullmatch(r"(?:run|run_id|group|phase|stage|role)=[\w./-]+", cue, re.I):
-                pattern = r"(?<![\w.-])" + re.escape(cue) + r"(?![\w./-])"
-                require(re.search(pattern, quote) is not None, f"inexact source identity: {cue!r}")
-        return quote
-
-    def evaluate(expr):
-        if "op" not in expr:
-            return literal_number(expr["source"], quoted(expr))
-        require(expr["op"] in OPS, "unsupported operation")
-        operands = [evaluate(a) for a in expr["operands"]]
-        require(operands, "missing operands")
-        return compute(expr["op"], operands)
-
-    for binding in claim.get("scope", []):
-        require(nonempty(binding, "written") in passage, "draft scope absent")
-        require(nonempty(binding, "source") in quoted(binding, measurement=False), "source scope absent")
-    for binding in claim.get("numbers", []):
-        phrase = binding.get("phrase", passage)
-        require(isinstance(phrase, str) and phrase and phrase in passage, "numeric phrase missing in draft")
-        number = literal_number(binding["written"], phrase)
-        source_value = literal_number(binding["source"], quoted(binding))
-        require(number == source_value, "value differs; give an explicit derivation")
-    for binding in claim.get("quantities", []):
-        phrase = binding.get("phrase", passage)
-        require(isinstance(phrase, str) and phrase and phrase in passage, "quantity phrase missing in draft")
-        written = physical_quantity(binding["written"], binding["written_unit"], phrase)
-        original = physical_quantity(binding["source"], binding["source_unit"], quoted(binding))
-        require(written[0] == original[0], "quantity dimensions differ")
-        require(written[1] == original[1], "normalized quantities differ")
-    for binding in claim.get("derived", []):
-        expected = literal_number(binding["written"], passage)
+    def derived(entry):
+        inputs = [sized_source(leaf) for leaf in entry["operands"]]
+        operation = entry["op"]
+        if not inputs or operation in {"ratio", "percent", "difference"} and len(inputs) != 2:
+            raise ValueError("wrong derived operand count")
+        dimensions, values = zip(*inputs)
+        out_unit = entry.get("written_unit", "")
+        result_dimension, result_scale = quantity(1, out_unit)
         with localcontext() as ctx:
-            ctx.prec = 48
-            result = evaluate(binding)
-            if "places" in binding:
-                places = binding["places"]
-                require(type(places) is int and 0 <= places <= 18, "invalid decimal places")
-                result = result.quantize(Decimal(1).scaleb(-places))
-        require(result == expected, f"derived value: manuscript {expected}, computed {result}")
+            ctx.prec = 80
+            if operation in {"difference", "sum", "mean"}:
+                if len(set(dimensions + (result_dimension,))) != 1:
+                    raise ValueError("derived dimensions do not agree")
+                output = values[0] - values[1] if operation == "difference" else sum(values)
+                if operation == "mean":
+                    output /= len(values)
+            elif operation in {"ratio", "percent"}:
+                if dimensions[0] != dimensions[1] or out_unit != ("%" if operation == "percent" else ""):
+                    raise ValueError("ratio requires matching dimensions and explicit output scale")
+                output = None if not values[1] else values[0] / values[1]
+                if output is not None and operation == "percent":
+                    output *= 100
+            elif operation == "product":
+                nonscalar = tuple(dim for dim in dimensions if dim != "scalar")
+                if nonscalar not in ((), (result_dimension,)) or not nonscalar and result_dimension != "scalar":
+                    raise ValueError("product requires a supported output dimension")
+                output = Decimal(1)
+                for value in values:
+                    output *= value
+            else:
+                raise ValueError("unknown derived operation")
+            if output is None:
+                phrase = entry.get("phrase", "")
+                if entry["written"] is not None or not phrase or phrase not in text or not re.search(
+                        r"(?i)undefined|未定义|无法计算", phrase):
+                    raise ValueError("zero denominator: explicitly write undefined and set written to null")
+                return
+            value, unit = written(entry, True)
+            output /= result_scale
+            places = entry.get("places")
+            if places is not None:
+                if type(places) is not int or not 0 <= places <= 50:
+                    raise ValueError("places must be an integer between 0 and 50")
+                mode = {"half_even": "ROUND_HALF_EVEN", "half_up": "ROUND_HALF_UP"}.get(entry.get("rounding"))
+                if mode is None:
+                    raise ValueError("explicit rounding mode required with places")
+                output = output.quantize(Decimal(1).scaleb(-places), rounding=mode)
+            if decimal(value) != output:
+                raise ValueError("derived value differs from recomputation: " + str(output))
 
-    target_ref = None
-    if "target_ref" in claim:
-        n = claim["target_ref"]
-        require(type(n) is int and 1 <= n <= len(sources), "target_ref must index a real source, starting at 1")
-        target_ref = n - 1
-    if not data_refs:
-        data_refs = set(range(len(sources))) - {target_ref}
-    if not data_refs:
-        return [], ["only the target was cited; supply the observation it identifies"]
-    records_for_claim = {}
-    for ref in data_refs | ({target_ref} if target_ref is not None else set()):
-        item = sources[ref]
-        raw = cache[(root / item["file"]).resolve()][item["at"]]
-        records_for_claim[ref] = contexts.fields(item, raw)
-    return assess(passage, records_for_claim, data_refs, contexts, target_ref)
+    for field, handler in (("numbers", exact), ("quantities", equal_quantity), ("derived", derived)):
+        for index, entry in enumerate(claim.get(field, []), 1):
+            try:
+                handler(entry)
+            except LOCATIONS + (ArithmeticError,) as exc:
+                errors.append("%s %d: %s" % (field, index, exc))
+    for token in sorted(set(NUMBERS.findall(text)) - bound):
+        manual.append("unbound numeric token: " + token)
+    return leaf_refs
 
 
-def audit(args):
-    root = args.root.resolve()
-    require(root.is_dir(), "missing evidence directory")
-    claims = json.loads(decode(args.ledger))["claims"]
-    require(isinstance(claims, list) and claims, "empty claims ledger")
-    draft = decode(args.draft)
-    cache, ids, errors, mapped = {}, set(), [], set()
-    pending, covered = [], []
-    passed = 0
-    contexts = LocatedRecords(root, decode)
-    for i, claim in enumerate(claims, 1):
-        label = f"row {i}"
-        try:
-            label = nonempty(claim, "id")
-            require(label not in ids, "duplicate id")
-            ids.add(label)
-            conflicts, unresolved = check_claim(claim, root, draft, cache, contexts)
-            start = draft.index(claim["text"])
-            covered.append((start, start + len(claim["text"])))
-            if conflicts:
-                errors.append({"claim": label, "error": " | ".join(conflicts)})
-            if unresolved:
-                pending.append({"claim": label, "reasons": unresolved})
-            if conflicts or unresolved:
+def audit(root, ledger, draft):
+    claims = ledger["claims"]
+    if not isinstance(claims, list):
+        raise ValueError("claims must be an array")
+    results, spans = [], []
+    ids = Counter(claim["id"] for claim in claims)
+    for claim in claims:
+        text, cid = claim["text"], claim["id"]
+        errors, manual, records = [], [], {}
+        if not isinstance(cid, str) or not cid.strip() or ids[cid] != 1:
+            errors.append("claim ID empty, invalid or duplicated")
+        if not isinstance(text, str) or not text.strip():
+            errors.append("claim text is empty or invalid")
+            text = ""
+        positions = [m.start() for m in re.finditer("(?=" + re.escape(text) + ")", draft)] if text else []
+        if len(positions) != 1:
+            errors.append("claim text must occur exactly once in draft")
+        else:
+            spans.append((positions[0], positions[0] + len(text)))
+        sources = claim.get("sources", [])
+        if not isinstance(sources, list):
+            raise ValueError("claim sources must be an array")
+        if not sources:
+            manual.append("claim has no locatable evidence")
+        for index, source in enumerate(sources, 1):
+            try:
+                record = source_record(root, source)
+                if record is None:
+                    manual.append("source %d requires opening the original page" % index)
+                else:
+                    records[index] = record
+            except LOCATIONS as exc:
+                errors.append("source %d: %s" % (index, exc))
+        for key, fields in (("same_passage", ("subject", "condition")), ("scope", ("source",))):
+            for check in claim.get(key, []):
+                try:
+                    ref = check["ref"]
+                    if type(ref) is not int or not 1 <= ref <= len(sources):
+                        raise ValueError("source reference out of range")
+                    quote = sources[ref - 1]["quote"]
+                    if key == "scope" and (not check["written"] or check["written"] not in text):
+                        raise ValueError("written scope absent from claim")
+                    if any(not check[field] or check[field] not in quote for field in fields):
+                        raise ValueError("scope or condition absent from the same source quote")
+                    if key == "same_passage" and ref in records and LINE.fullmatch(records[ref]["at"]):
+                        if not any(all(check[f] in line for f in fields) for line in quote.splitlines()):
+                            raise ValueError("subject and condition occur on different original lines")
+                except LOCATIONS as exc:
+                    errors.append(key + ": " + str(exc))
+        leaf_refs = verify_numbers(dict(claim, text=text, sources=sources), records, errors, manual)
+        target = claim.get("target_ref")
+        if target is not None and (type(target) is not int or not 1 <= target <= len(sources)):
+            errors.append("target_ref out of range")
+        else:
+            if target in leaf_refs:
+                errors.append("artifact registration cannot substitute for the observation")
+            try:
+                refs = claim.get("run_identity", {}).get("refs", [])
+                if any(type(ref) is not int or not 1 <= ref <= len(sources) or ref == target for ref in refs):
+                    raise ValueError("invalid observation reference")
+                conflicts, notes = attribution(dict(claim, text=text), records, leaf_refs)
+                errors.extend(conflicts)
+                manual.extend(notes)
+            except LOCATIONS + (AttributeError,) as exc:
+                errors.append(str(exc))
+        results.append({"id": cid, "offset": positions[0] if len(positions) == 1 else None,
+                        "evidence_count": len(records), "errors": errors, "manual": manual,
+                        "status": "errors" if errors else "needs_review" if manual else "mechanical_ok"})
+    unregistered = []
+    for line in re.finditer(r"[^\n]+", draft):
+        pieces = list(line[0])
+        for start, end in spans:
+            a, b = max(start, line.start()), min(end, line.end())
+            if a < b:
+                pieces[a - line.start():b - line.start()] = " " * (b - a)
+        if any(mentions("".join(pieces))):
+            unregistered.append({"at": "L%d" % (draft.count("\n", 0, line.start()) + 1),
+                                 "text": line[0]})
+    statuses = {row["status"] for row in results}
+    return {"claims": results, "unregistered_attributions": unregistered,
+            "status": "errors" if "errors" in statuses else "needs_review" if
+            "needs_review" in statuses or unregistered else "mechanical_ok"}
+
+
+def matches(path, literal, limit, key=None):
+    text = read_text(path)
+    if path.suffix.lower() == ".json" and key is not None:
+        from settings import json_items
+
+        result = [{"at": row["at"], "value": row["value"], "context": location(path, row["at"], text)["context"]}
+                  for row in json_items(load(path), str(path)) if row["key"].lower() == key.lower()]
+    elif path.suffix.lower() in TABLES and key is not None:
+        from common import table
+
+        header, data = table(path)
+        column = header.index(key) + 1
+        result = [{"at": "R%dC%d" % (row, column), "value": fields[key], "context": fields}
+                  for row, fields in data]
+    else:
+        from common import assignments
+
+        result = []
+        for line_number, line in enumerate(text.splitlines(), 1):
+            if literal is not None and literal not in line:
                 continue
-            passed += 1
-            for key in ("numbers", "quantities", "derived"):
-                for binding in claim.get(key, []):
-                    phrase = binding.get("phrase", claim["text"]) if key != "derived" else claim["text"]
-                    base = start + claim["text"].index(phrase)
-                    for match in NUMBER.finditer(phrase):
-                        if match.group().replace("−", "-") == binding["written"].replace("−", "-"):
-                            mapped.add((base + match.start(), base + match.end()))
-        except (KeyError, IndexError, OSError, ValueError, TypeError, ArithmeticError, csv.Error) as exc:
-            errors.append({"claim": label, "error": str(exc)})
-    review = [{"line": draft.count("\n", 0, m.start()) + 1, "literal": m.group()}
-              for m in NUMBER.finditer(draft) if m.span() not in mapped]
-    for start, end in identity_spans(draft):
-        if not any(a <= start and end <= b for a, b in covered):
-            pending.append({"line": draft.count("\n", 0, start) + 1, "text": draft[start:end],
-                            "reasons": ["draft identity outside a verified ledger passage"]})
-    status = "conflict_or_error" if errors else ("needs_review" if pending else "checked")
-    print(json.dumps({"status": status, "checked": len(claims), "passed": passed,
-                      "errors": errors, "needs_review": pending, "unbound_tokens_count": len(review),
-                      "review_first_40": review[:40]}, ensure_ascii=False, indent=2))
-    return 1 if errors else (3 if pending else 0)
+            fields = assignments(line) if key is not None else {}
+            if key is not None and key.lower() not in fields:
+                continue
+            obj = {"at": "L%d" % line_number, "context": line}
+            if key is not None:
+                obj["value"] = fields[key.lower()]
+            result.append(obj)
+    return {"file": str(path), "matches": result[:limit], "omitted": max(0, len(result) - limit)}
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    commands = ap.add_subparsers(dest="command", required=True)
-    read = commands.add_parser("read", help="show line, JSON pointer, or CSV cell records")
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    read = sub.add_parser("read")
     read.add_argument("file", type=Path)
-    read.add_argument("--find", action="append", default=[])
-    read.add_argument("--at")
-    read.add_argument("--limit", type=int, default=60)
-    compare = commands.add_parser("align", help="locate named parameter candidates across materials")
-    compare.add_argument("files", nargs="+", type=Path)
-    compare.add_argument("--key", action="append", required=True)
-    compare.add_argument("--limit", type=int, default=40)
-    check = commands.add_parser("audit", help="verify selected evidence mappings")
-    for key in ("root", "ledger", "draft"):
-        check.add_argument(key, type=Path)
-    args = ap.parse_args()
-    try:
-        if args.command == "audit":
-            return audit(args)
-        if args.command == "align":
-            return align(args)
-        require(args.limit > 0, "--limit must be positive")
-        print_records(args)
-        return 0
-    except (OSError, ValueError, KeyError, TypeError, csv.Error, InvalidOperation) as exc:
-        print(f"evidence: {exc}", file=sys.stderr)
-        return 2
+    selector = read.add_mutually_exclusive_group()
+    selector.add_argument("--at")
+    selector.add_argument("--find")
+    read.add_argument("--limit", type=positive, default=50)
+    align = sub.add_parser("align")
+    align.add_argument("files", nargs="+", type=Path)
+    align.add_argument("--key", required=True)
+    align.add_argument("--limit", type=positive, default=50)
+    verify = sub.add_parser("audit")
+    verify.add_argument("root")
+    verify.add_argument("ledger")
+    verify.add_argument("draft")
+    args = parser.parse_args()
+    if args.action == "read":
+        if args.at:
+            return {"file": str(args.file), **location(args.file, args.at)}, 0
+        return matches(args.file, args.find, args.limit), 0
+    if args.action == "align":
+        files, errors = [], []
+        for path in args.files:
+            try:
+                files.append(matches(path, None, args.limit, args.key))
+            except LOCATIONS as exc:
+                errors.append({"file": str(path), "error": str(exc)})
+        return {"files": files, "errors": errors}, 3 if errors else 0
+    result = audit(args.root, load(args.ledger), read_text(args.draft))
+    return result, {"mechanical_ok": 0, "errors": 1, "needs_review": 3}[result["status"]]
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(cli(main))

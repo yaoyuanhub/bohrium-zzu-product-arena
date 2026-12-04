@@ -1,15 +1,31 @@
-# 写作09｜方法与实验章节写作
+# Traceable Methods v1
 
-工具演示使用随包的 JSON 表格资源。从 Skill 根目录执行 `python3 examples/prepare_tables.py /app/work/q09-demo`，将示意数据写入新的工作目录。下文命令使用该目录；本地调用时可换成自己的可写路径。生产案例直接读取案例原件。
+用于从已完成或已记录的科研工作中整理方法与实验章节，支持新写、限定范围改稿及证据复核。Agent 负责读原件、作科学判断和写正文。随包脚本检查定位、候选参数、运行归属、数值、覆盖和结果契约，还可复算独立单位的配对结果和查询勘误下游。
 
-**traceable-methods v1.4.2** 根据实验原件撰写或修订可编辑的方法与实验章节。Agent 按目标图表核实生成运行、有效参数、分析集和比较条件，并保留关键事实的原件位置及作者待确认项。
+## 使用
 
-## 调用
+1. 让 Agent 读取 [SKILL.md](SKILL.md)、案例任务、材料和结果契约。给出目标段落、稿件语言或模板，以及可读的实验记录。请它交付契约要求的编辑件与证据。
+2. 文本检查工具使用 Python 3.8+ 标准库。PDF 原页、OCR、Office 创建与真实渲染使用案例环境声明的工具。按需要调用 [工具说明](references/tool.md)。
+3. 关键科学表述回到真实材料核对。引用的条件、归属或重复设计有缺口时，在作者待核项写清范围和需要的原件。
 
-加载本目录的 [SKILL.md](SKILL.md)，向 Agent 提供案例的 case.json、task.md 和实验原件，指定输出目录。完整输入、调用方式、中英示意稿和结构化结果见[写作示例](examples/writing/README.md)。包内核查工具使用 Python 3.8 及以上版本的标准库。
+## 可复跑的合成示例
 
-若主实验与先导实验恰有相同读数，可在本目录运行下面的示例，核对图表的运行号是否与原始观测一致。报告会分别列出冲突与需要回查的材料。[运行归属规则](references/attribution.md)
+合成场景是往复位移台的非生物计量。阅读 [案例任务](examples/input/task.md)、[运行日志](examples/input/run.txt)、[例稿](examples/output/section.md) 和 [结果清单](examples/output/result.json)。数值与装置为示例。 [结果模板](examples/result-template.json) 按本案例契约填写。案例标识保持整数，状态取原 schema 枚举，主稿与参数表用输出根相对路径，证据锚点指向输入，变更和作者待核项独立列出。新案例从其完整约定重新组装结果。
 
-```sh
-python3 scripts/evidence.py audit /app/work/q09-demo/input /app/work/q09-demo/attribution.json /app/work/q09-demo/attribution.md
-```
+从安装目录以外运行。下例使用 POSIX shell，可将 SKILL 设为解包目录绝对路径。
+
+~~~sh
+SKILL=/absolute/path/to/traceable-methods
+WORK=$(mktemp -d)
+python "$SKILL/examples/prepare_tables.py" "$WORK/demo"
+python "$SKILL/scripts/inventory.py" "$WORK/demo/input"
+python "$SKILL/scripts/settings.py" "$WORK/demo/input" --key dwell
+python "$SKILL/scripts/evidence.py" read "$WORK/demo/input/observations.csv" --at R2C3
+python "$SKILL/scripts/contract.py" inspect "$WORK/demo/input/case.json"
+python "$SKILL/scripts/review.py" "$WORK/demo/input" "$WORK/demo/ledger.json" "$WORK/demo/output/section.md" --case "$WORK/demo/input/case.json" --result "$WORK/demo/output/result.json"
+python "$SKILL/scripts/bind.py" "$WORK/demo/input" "$WORK/demo/sources.tsv" "$WORK/demo/marked.md"
+python "$SKILL/scripts/paired.py" "$WORK/demo/input/pairs.csv" --id unit --left initial --right final
+python "$SKILL/scripts/impact.py" "$WORK/demo/corrections.tsv" --changed footnote
+~~~
+
+示例的主要数值与稿件可机械复核。已注明的校准档案缺口使回读命令返回 3，表示保留人工待核项。详情见 [核验边界](references/verification.md)。示例只验证本地接口与写作路径，正式案例和增益由赛事匹配评测给出。
