@@ -1,15 +1,17 @@
 """Build source-backed structural candidates and guard automatic finalization."""
 import re
 
-from contract import escaped, finalize, output_file, read, schema_for, validate_result, write
+from contract import escaped, finalize, output_file, read, resolve_local_ref, schema_for, validate_result, write
 
 STRUCTURES = {"sections":"headings","paragraphs":"body_paragraphs","tables":"tables",
               "table_continuations":"table_continuations","formulas":"formulas",
               "figure_table_index":"figure_table_index","page_numbers":"page_numbers"}
 FILES = {"document_markdown":"reading","evidence_index":"index"}
+TEXT = {"document_text":"full_text","full_text":"full_text","reading_text":"full_text"}
 META = {"case_id","status","run_status","sources","uncertainty","changes","artifacts","citations","evidence"}
 SCOPE_PATTERNS = {
     "reading":r"\b(?:document|reading order)\b.*\bmarkdown\b|全文.*(?:阅读顺序|顺读).*markdown",
+    "full_text":r"\b(?:plain text|full text|verbatim text|document text|readable text)\b|全文(?:文字|文本)|原文全文",
     "index":r"\bevidence index\b|证据索引",
     "headings":r"\b(?:sections|headings|section headings)\b|章节标题",
     "body_paragraphs":r"\b(?:paragraphs|body paragraphs)\b|正文段落",
@@ -40,15 +42,21 @@ def references(value):
                 yield from references(item)
 
 
-def project(value,spec):
+def project(value,spec,root):
     """Apply a closed object projection when all required keys already exist."""
     if not isinstance(spec,dict):
         return value
+    if isinstance(spec.get("$ref"),str) and spec["$ref"].startswith("#/"):
+        try:
+            target=resolve_local_ref(root,spec["$ref"])
+        except ValueError:
+            target={}
+        spec=target if isinstance(target,dict) and "$ref" not in target else spec
     if isinstance(value,list) and isinstance(spec.get("items"),dict):
-        return [project(item,spec["items"]) for item in value]
+        return [project(item,spec["items"],root) for item in value]
     if isinstance(value,dict) and spec.get("additionalProperties") is False and isinstance(spec.get("properties"),dict):
         props = spec["properties"]
-        return {key:project(item,props[key]) for key,item in value.items() if key in props}
+        return {key:project(item,props[key],root) for key,item in value.items() if key in props}
     return value
 
 
@@ -69,7 +77,14 @@ def scope_reason(index,source,explicit,full_pages):
 
 def propose(case,index,out,work,automatic):
     schema = schema_for(case.get("output_contract"))
-    props = schema.get("properties",{})
+    fields=schema
+    if isinstance(schema.get("$ref"),str) and schema["$ref"].startswith("#/"):
+        try:
+            target=resolve_local_ref(schema,schema["$ref"])
+            fields=target if isinstance(target,dict) else schema
+        except ValueError:
+            pass
+    props = fields.get("properties",{})
     result = {"case_id":case["case_id"]}
     citations, missing, problems, uncertain, files = {}, [], [], {}, []
     docs = index["documents"]
@@ -80,16 +95,16 @@ def propose(case,index,out,work,automatic):
         and all(p["coverage"]["kind"] in {"native","blank"} and not p["issues"] for p in doc["pages"])
         for doc in docs)
     full_pages = complete and all(len(doc["pages"])==doc.get("page_count") for doc in docs)
-    known = set(STRUCTURES.values())|set(FILES.values())
+    known = set(STRUCTURES.values())|set(FILES.values())|set(TEXT.values())
     for key,spec in props.items():
         if key in META:
             continue
         tag = spec.get("x-evidence-source") if isinstance(spec,dict) else None
-        source = tag or STRUCTURES.get(key) or FILES.get(key)
+        source = tag or STRUCTURES.get(key) or FILES.get(key) or TEXT.get(key)
         if source not in known or not page_ids:
             missing.append(key)
             continue
-        kind = "string" if source in FILES.values() else "array"
+        kind = "string" if source in {*FILES.values(),*TEXT.values()} else "array"
         expected = spec.get("type") if isinstance(spec,dict) else None
         if expected and expected!=kind and not (isinstance(expected,list) and kind in expected):
             missing.append(key)
@@ -105,10 +120,14 @@ def propose(case,index,out,work,automatic):
                 continue
             files.append(value)
             ids = page_ids
+        elif source in TEXT.values():
+            value="\n\n".join("\n".join(line["text"] for line in read(out/entry["file"])["lines"])
+                               for doc in docs for entry in doc["pages"])
+            ids=page_ids
         else:
             value = [record for layout in layouts for record in layout.get(source,[])]
             ids = list(dict.fromkeys(references(value))) or page_ids
-        result[key] = project(value,spec)
+        result[key] = project(value,spec,schema)
         citations["/"+escaped(key)] = ids
         issue = scope_reason(index,source,bool(tag),full_pages)
         if issue:

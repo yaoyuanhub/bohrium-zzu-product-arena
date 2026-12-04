@@ -5,6 +5,7 @@ import re
 import os
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
+from urllib.parse import unquote
 
 
 def read(path):
@@ -158,16 +159,31 @@ def apply_bindings(result, bindings, out):
         else:
             raise ValueError("binding target has no object or array parent")
 
-def validate_local(schema, value, at=""):
+def resolve_local_ref(root,ref):
+    if not isinstance(ref,str) or not (ref=="#" or ref.startswith("#/")):
+        raise ValueError("offline references must use a local JSON Pointer")
+    return pointer(root,unquote(ref[1:]))
+
+
+def validate_local(schema, value, at="", *, root=None, active=frozenset()):
     """Dependency-free checks for ordinary field maps when jsonschema is absent."""
     if isinstance(schema,bool):
         if not schema:
             raise ValueError("rejected by contract at "+at)
         return
+    root=schema if root is None else root
     supported={"type","properties","required","additionalProperties","items","enum","const","description","title",
-               "$schema","x-evidence-source","format"}
+               "$schema","$defs","definitions","$ref","x-evidence-source","format"}
     if set(schema)-supported or schema.get("format") not in (None,"file","path"):
         raise ValueError("Install jsonschema to check advanced contract at "+at)
+    if "$ref" in schema:
+        key=(id(schema),id(value))
+        if key in active:
+            raise ValueError("cyclic internal schema reference at "+at)
+        active=active|{key}
+        validate_local(resolve_local_ref(root,schema["$ref"]),value,at,root=root,active=active)
+        if schema.get("$schema",root.get("$schema","")).endswith("draft-07/schema#"):
+            return
     kinds={"object":isinstance(value,dict),"array":isinstance(value,list),"boolean":type(value) is bool,
            "integer":type(value) is int,"number":type(value) in (int,float),"string":isinstance(value,str),"null":value is None}
     typ=schema.get("type")
@@ -195,10 +211,10 @@ def validate_local(schema, value, at=""):
             if sub is False:
                 raise ValueError("unexpected field "+at+"/"+k)
             if isinstance(sub,dict):
-                validate_local(sub,v,at+"/"+k)
+                validate_local(sub,v,at+"/"+k,root=root,active=active)
     if isinstance(value,list) and "items" in schema:
         for i,elem in enumerate(value):
-            validate_local(schema["items"],elem,at+"/"+str(i))
+            validate_local(schema["items"],elem,at+"/"+str(i),root=root,active=active)
 
 
 def reject_remote_refs(schema):
@@ -214,18 +230,29 @@ def reject_remote_refs(schema):
             reject_remote_refs(value)
 
 
-def check_files(schema,value,out):
+def check_files(schema,value,out,root=None,visited=None):
     if not isinstance(schema,dict):
         return
+    root=schema if root is None else root
+    visited=set() if visited is None else visited
+    key=(id(schema),id(value))
+    if key in visited:
+        return
+    visited.add(key)
+    if "$ref" in schema and (schema["$ref"]=="#" or schema["$ref"].startswith("#/")):
+        check_files(resolve_local_ref(root,schema["$ref"]),value,out,root,visited)
     if schema.get("format") in {"file","path"}:
         output_file(out,value)
+    for branch in schema.get("allOf",[]):
+        check_files(branch,value,out,root,visited)
     if isinstance(value,dict):
         props = schema.get("properties",{})
         for key,item in value.items():
-            check_files(props.get(key,{}),item,out)
+            child_schema=props.get(key,schema.get("additionalProperties",{}))
+            check_files(child_schema,item,out,root,visited)
     elif isinstance(value,list):
         for item in value:
-            check_files(schema.get("items",{}),item,out)
+            check_files(schema.get("items",{}),item,out,root,visited)
 
 
 def validate_result(schema,result):
@@ -250,6 +277,7 @@ def verify_measurements(result,citations,checks,cells):
     """Verify explicitly declared verbatim readings against one physical or logical cell."""
     from decimal import Decimal, InvalidOperation
     import unicodedata
+    from values import UNIT, name_key
 
     if not isinstance(checks,list):
         raise ValueError("measurement_checks must be an array")
@@ -258,6 +286,25 @@ def verify_measurements(result,citations,checks,cells):
         cell = cells.get(key)
         if not cell or key not in citations.get(value_path,[]):
             raise ValueError("measurement value requires its cell citation")
+        row_name=claim.get("row_label")
+        head_name=claim.get("column_heading")
+        row_path=claim.get("row_field")
+        heading_path=claim.get("heading_field")
+        if row_path:
+            row_name=pointer(result,row_path)
+            if cell.get("row_label") not in citations.get(row_path,[]):
+                raise ValueError("measurement row must cite its own row label")
+        if heading_path:
+            head_name=pointer(result,heading_path)
+            if not set(cell.get("column_headers",[])).intersection(citations.get(heading_path,[])):
+                raise ValueError("measurement heading must cite its own column header")
+        if row_name is not None and (not isinstance(row_name,str) or
+                name_key(row_name)!=name_key(cell.get("row_label_text") or "")):
+            raise ValueError("measurement row differs from the requested label")
+        leaf=cell.get("heading","").rsplit(" / ",1)[-1]
+        heading_names={name_key(v) for v in (cell.get("heading",""),leaf,UNIT.sub("",leaf))}
+        if head_name is not None and (not isinstance(head_name,str) or name_key(head_name) not in heading_names):
+            raise ValueError("measurement column differs from the requested heading")
         reading = cell["measurement"]
         if reading["kind"] not in {"value","upper_inclusive","upper_exclusive","lower_inclusive",
                                   "lower_exclusive","approximate","range","uncertainty"}:
@@ -293,6 +340,48 @@ def verify_measurements(result,citations,checks,cells):
                         unicodedata.normalize("NFKC",item["text"])==unicodedata.normalize("NFKC",unit)
                         for item in sources)):
             raise ValueError("measurement unit disagrees with linked unit evidence")
+
+
+def verify_conversions(result,citations,checks,cells):
+    """Check exact multiplicative conversion between compatible, named SI units."""
+    from decimal import Decimal, InvalidOperation
+    import unicodedata
+
+    if not isinstance(checks,list):
+        raise ValueError("conversion_checks must be an array")
+    prefixes={"":0,"k":3,"m":-3,"μ":-6,"n":-9}
+    bases={"V","A","W","Hz","Pa","s","m","g"}
+    units={prefix+base:(base,Decimal(10)**power) for prefix,power in prefixes.items() for base in bases}
+
+    def normalized(unit):
+        return unicodedata.normalize("NFKC",unit.strip())
+
+    for item in checks:
+        cell=cells.get(item["cell_id"])
+        value_field,unit_field=item["value_field"],item["unit_field"]
+        if not cell or item["cell_id"] not in citations.get(value_field,[]) or cell.get("unit_conflict"):
+            raise ValueError("conversion must cite an unambiguous source cell")
+        reading=cell["measurement"]
+        if reading["kind"]!="value" or not item.get("basis"):
+            raise ValueError("conversion requires a plain source value and a recorded basis")
+        source_unit=normalized(item["source_unit"])
+        target_unit=normalized(pointer(result,unit_field))
+        if str(item["source_value"])!=reading["value"] or source_unit!=normalized(reading.get("unit","")):
+            raise ValueError("conversion source value or unit differs from the printed evidence")
+        if not any(anchor["id"] in citations.get(unit_field,[]) and normalized(anchor["text"])==source_unit
+                   for anchor in cell.get("unit_sources",[])):
+            raise ValueError("conversion requires the source unit anchor")
+        if source_unit not in units or target_unit not in units or units[source_unit][0]!=units[target_unit][0]:
+            raise ValueError("conversion units are outside the supported compatible SI units")
+        factor=units[source_unit][1]/units[target_unit][1]
+        try:
+            claimed=Decimal(str(pointer(result,value_field)))
+            supplied_factor=Decimal(str(item["factor"]))
+            original=Decimal(reading["value"].replace("−","-"))
+        except InvalidOperation as error:
+            raise ValueError("conversion requires unambiguous decimal values") from error
+        if supplied_factor!=factor or original*factor!=claimed:
+            raise ValueError("conversion factor or result disagrees with the source unit and value")
 
 
 def finalize(case,index,out,review):
@@ -339,6 +428,7 @@ def finalize(case,index,out,review):
                 any(not isinstance(source,str) or source not in sources_by_id for source in sources)):
             raise ValueError("missing or unknown evidence for "+field)
     verify_measurements(result,citations,review.get("measurement_checks",[]),cells)
+    verify_conversions(result,citations,review.get("conversion_checks",[]),cells)
     quotes=review.get("quotes",[])
     if not isinstance(quotes,list):
         raise ValueError("quotes must be an array")
@@ -359,7 +449,7 @@ def finalize(case,index,out,review):
             if not any(p==path or p.startswith(path+"/") for p in citations):
                 raise ValueError("missing evidence for answer field "+path)
     aux={k:review[k] for k in ("run_id","status","citations","uncertainty","changes")}
-    for key in ("quotes","bindings","files","measurement_checks"):
+    for key in ("quotes","bindings","files","measurement_checks","conversion_checks"):
         if review.get(key):
             aux[key] = review[key]
     meta=out/"evidence"/("review-"+index["run_id"]+".json")

@@ -3,7 +3,9 @@ from collections import Counter
 from statistics import median
 import re
 
-OBJECT_REF = re.compile(r"(?<![\w])(?P<kind>table|tab\.|fig(?:ure)?\.?)\s+(?P<num>[A-Z][.-]?\d+(?:[.-]\d+)*|\d+(?:[.-]\d+)*|[IVXLCDM]+)(?![\w])|(?P<cn>[图表])\s*(?P<cnum>[A-Z]?[.-]?\d+(?:[.-]\d+)*|[IVXLCDM]+)", re.I)
+OBJECT_NUMBER=r"(?:[A-Z][.-]?)?\d+(?:[.-]\d+)*[a-z]?|[IVXLCDM]+"
+OBJECT_REF = re.compile(r"(?<!\w)(?P<kind>table|tab\.|fig(?:ure)?\.?)\s+(?P<num>(?:"+OBJECT_NUMBER+
+                        r"))(?!\w)|(?P<cn>[图表])\s*(?P<cnum>(?:"+OBJECT_NUMBER+r"))",re.I)
 PREDICATE = re.compile(r"^\s*(?:shows?|compares?|summari[sz]es?|lists?|presents?|illustrates?|reports?|describes?|depicts?|显示|给出|列出|对比|所示|中|为)\b|^\s*(?:显示|给出|列出|对比|所示|中|为)", re.I)
 CONTINUED = re.compile(r"\bcontinued\b|\bcont\.|续", re.I)
 FOOTNOTE = re.compile(r"^\s*(?:Note[s]?[:.]|注[:：]|[*†‡])", re.I)
@@ -12,7 +14,7 @@ FOOTNOTE = re.compile(r"^\s*(?:Note[s]?[:.]|注[:：]|[*†‡])", re.I)
 def object_parts(match):
     kind = match["kind"] or match["cn"]
     return ("table" if kind.casefold() in {"table", "tab.", "表"} else "figure",
-            (match["num"] or match["cnum"]).upper())
+            (match["num"] or match["cnum"]).upper().replace("-","."))
 
 SECTION = re.compile(r"^(?:(?:\d+(?:\.\d+)*\.?|[IVXLC]+\.)\s+\S|第[一二三四五六七八九十\d]+[章节])")
 HEADING = re.compile(r"^(abstract|摘要|references|bibliography|参考文献|acknowledg[e]?ments?|appendix(?:\s+[A-Z])?)\s*[:：]?$", re.I)
@@ -220,7 +222,7 @@ def band_tables(page, lines, existing):
         if not 2 <= len(first) <= 16:
             continue
         def is_number(text):
-            return measurement(text)["kind"] not in {"unparsed","blank","missing"}
+            return measurement(text)["kind"] not in {"unparsed","blank","missing","not_applicable"}
 
         has_headers = all(re.search(r"[^\W\d_]", text) and not is_number(text) for _, text in first)
         if not has_headers and (not CONTINUED.search(cap["text"]) or
@@ -271,7 +273,7 @@ def band_tables(page, lines, existing):
                 break
             mapped = map_row(row)
             numeric = {col for col, (_, text) in mapped.items() if col>1 and is_number(text)}
-            missing = any(col>1 and measurement(text)["kind"]=="missing" for col, (_, text) in mapped.items())
+            missing = any(col>1 and measurement(text)["kind"] in {"missing","not_applicable"} for col, (_, text) in mapped.items())
             if 1 not in mapped or (not numeric and not missing):
                 break
             if abs(mapped[1][0][0]-starts[0]) > 12:
@@ -309,7 +311,7 @@ def band_tables(page, lines, existing):
     return results
 
 def tag_lines(lines, page_height=None):
-    sizes = [ln["size"] for ln in lines if ln.get("size") and
+    sizes = [ln["size"] for ln in lines if ln.get("size") and ln.get("box") and
              (not page_height or .075 < (ln["box"][1] + ln["box"][3]) / (2 * page_height) < .92)]
     body = median(sizes) if sizes else 10
     for ln in lines:

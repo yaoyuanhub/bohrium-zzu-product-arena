@@ -1,9 +1,12 @@
 """Build a portable HTML atlas with local page images and clickable evidence."""
+import base64
 from html import escape
 import math
+import time
 from urllib.parse import quote
 
 from contract import read
+from ocr import poppler_raster, ppm_png
 from values import all_cells
 
 CSS = """
@@ -57,7 +60,7 @@ def overlay(box, width, height):
             f"width:{(right-left)/width:.5%};height:{(bottom-top)/height:.5%}")
 
 
-def table_html(table, links, lines):
+def table_html(table, links, lines, cross_page):
     parts = [f'<h3>{escape(table.get("caption","Table "+str(table["ordinal"])))}</h3><table>']
     for row in sorted({cell["row"] for cell in table["cells"]}):
         parts.append("<tr>")
@@ -65,9 +68,12 @@ def table_html(table, links, lines):
             if cell.get("state") in {"merged","rule_artifact"}:
                 continue
             tag = "th" if cell.get("is_header") else "td"
-            value = escape(cell["text"]) or "&nbsp;"
+            value = escape(cell.get("display_text",cell["text"])) or "&nbsp;"
             if cell["id"] in links:
                 value = f'<a href="#{escape(cell["id"])}">{value}</a>'
+            heading = cell.get("heading_anchor")
+            if heading in cross_page and cell["id"].split("-t")[0]!=heading.split("-t")[0]:
+                value += f' <a href="#{escape(heading)}">header</a>'
             parts.append(f'<{tag} rowspan="{cell["rowspan"]}" colspan="{cell["colspan"]}">{value}</{tag}>')
         parts.append("</tr>")
     parts.append("</table>")
@@ -79,34 +85,64 @@ def table_html(table, links, lines):
     return parts
 
 
-def build(pdf, doc, out, numbers, dest):
+def build(pdf, doc, out, numbers, dest, embed=False, pdf_path=None):
     by_page = {item["number"]: item for item in doc["pages"]}
     missing = sorted(set(numbers) - by_page.keys())
     if missing:
         raise ValueError(f"extract these pages before building the atlas: {missing}")
     dest.parent.mkdir(parents=True, exist_ok=True)
     image_dir = dest.parent / (dest.stem + "-pages")
-    image_dir.mkdir(exist_ok=True)
+    if not embed:
+        image_dir.mkdir(exist_ok=True)
+    if embed and len(numbers)>24:
+        raise ValueError("embedded atlas is limited to 24 pages; split the page list or omit --embed")
+    selected = {num:read(out/by_page[num]["file"]) for num in numbers}
+    overlay_ids = set()
+    image_bytes = 0
+    renders={}
+    for num,data in selected.items():
+        coordinate_match=data["coordinate_system"]=="unrotated crop, top-left, PDF points"
+        if pdf is None:
+            ppm,pixels,bounds,_=poppler_raster(pdf_path,num,data["width"],data["height"],time.monotonic()+35)
+            coordinate_match=bool(bounds) and data["coordinate_system"]=="Poppler displayed page, top-left, PDF points"
+            renders[num]=(ppm_png(ppm,pixels),coordinate_match)
+        elif coordinate_match:
+            page=pdf[num-1]
+            page.set_rotation(0)
+            coordinate_match=abs(page.rect.width-data["width"])<=1 and abs(page.rect.height-data["height"])<=1
+        if coordinate_match:
+            overlay_ids.update(key for key,box,_,_ in regions(data) if overlay(box,data["width"],data["height"]))
+    layout=read(out/doc["layout"]) if doc.get("layout") else {}
+    figure_index=layout.get("figure_table_index",[])
     html = ['<!doctype html><html lang="en"><meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width,initial-scale=1">',
             '<title>PDF evidence atlas</title><style>', CSS, '</style><body>',
             '<h1>PDF evidence atlas</h1><p>', escape(doc["path"]), '</p>',
             '<p>Select a source item to show its measured region. Page numbers count from the beginning of the PDF.</p>']
     for number in numbers:
-        data = read(out / by_page[number]["file"])
-        page = pdf[number - 1]
-        # Native coordinates are unrotated. Other backends may use another frame.
-        coordinate_match = data["coordinate_system"] == "unrotated crop, top-left, PDF points"
+        data = selected[number]
         if data["page"]!=number:
             raise ValueError("stored evidence points to the wrong physical page")
-        if coordinate_match:
-            page.set_rotation(0)
-            coordinate_match = abs(page.rect.width-data["width"])<=1 and abs(page.rect.height-data["height"])<=1
-        scale = min(1.75, 1700 / max(page.rect.width, page.rect.height))
-        pix = page.get_pixmap(dpi=max(1, round(72*scale)), alpha=False)
+        if pdf is None:
+            payload,coordinate_match=renders.pop(number)
+        else:
+            page=pdf[number-1]
+            coordinate_match=data["coordinate_system"]=="unrotated crop, top-left, PDF points"
+            if coordinate_match:
+                page.set_rotation(0)
+                coordinate_match=abs(page.rect.width-data["width"])<=1 and abs(page.rect.height-data["height"])<=1
+            scale=min(1.75,1700/max(page.rect.width,page.rect.height))
+            pix=page.get_pixmap(dpi=max(1,round(72*scale)),alpha=False)
+            payload=pix.tobytes("png")
         image_path = image_dir / f"p{number:04}.png"
-        pix.save(image_path)
-        url = quote(image_path.relative_to(dest.parent).as_posix())
+        if embed:
+            image_bytes+=len(payload)
+            if image_bytes>12*1024*1024:
+                raise ValueError("embedded page images exceed 12 MiB before base64; split the atlas or omit --embed")
+            url="data:image/png;base64,"+base64.b64encode(payload).decode("ascii")
+        else:
+            image_path.write_bytes(payload)
+            url=quote(image_path.relative_to(dest.parent).as_posix())
         html.extend([f'<section><h2>Physical page {number}</h2>',
                      f'<p>{escape(data["coverage"]["kind"])}</p>',
                      '<div class="columns"><div class="paper">',
@@ -130,7 +166,29 @@ def build(pdf, doc, out, numbers, dest):
                     ' · PDF label: '+escape(folio["pdf_label"] or "none")+'</p>')
         lines = {line["id"]:line for line in data["lines"]}
         for table in data["tables"]:
-            html.extend(table_html(table,links,lines))
+            html.extend(table_html(table,links,lines,overlay_ids))
+        for obj in figure_index:
+            anchors = [*obj["captions"],*obj["mentions"]]
+            if not any(anchor["physical_page"]==number for anchor in anchors):
+                continue
+            references = []
+            for anchor in anchors:
+                label=f'{obj["kind"]} {obj["number"]}, p. {anchor["physical_page"]}'
+                if anchor["id"] in overlay_ids:
+                    label=f'<a href="#{escape(anchor["id"])}">{escape(label)}</a>'
+                references.append(label)
+                for region in anchor.get("regions",[]):
+                    if region["id"] in overlay_ids:
+                        references.append(f'<a href="#{escape(region["id"])}">source region</a>')
+            if references:
+                html.append('<p class="notes">'+', '.join(references)+'</p>')
         html.extend(["<ol>",*entries,"</ol></div></div></section>"])
     html.append('</body></html>')
-    dest.write_text("\n".join(html) + "\n", encoding="utf-8")
+    tmp=dest.with_suffix(dest.suffix+".tmp")
+    tmp.write_text("\n".join(html)+"\n",encoding="utf-8")
+    tmp.replace(dest)
+
+if __name__=="__main__":
+    from compat_atlas import main
+
+    raise SystemExit(main())

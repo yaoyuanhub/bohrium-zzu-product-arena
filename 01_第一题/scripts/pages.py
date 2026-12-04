@@ -1,6 +1,4 @@
 """Page-local extraction. Native and OCR strings always retain distinct provenance."""
-import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -8,6 +6,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from layout import reorder
+from ocr import native_raster, poppler_raster, tesseract_lines
 from structure import contains_center, decorate_tables, ruled_tables, band_tables, tag_lines
 
 try:
@@ -19,17 +18,7 @@ except ImportError:
         fitz = None
 
 
-def available_ocr(language):
-    if not fitz:
-        return None
-    try:
-        data = os.environ.get("TESSDATA_PREFIX") or fitz.get_tessdata()
-        if data and all((Path(data)/(lang+".traineddata")).is_file() for lang in language.split("+")):
-            return str(data)
-    except (RuntimeError, OSError, AttributeError):
-        pass
-    return None
-
+# PDF text and optional OCR backends are selected independently.
 
 def symbol_glyphs(page):
     # For an unembedded Base-14 Symbol font, MuPDF's built-in font is the
@@ -69,7 +58,8 @@ def line_records(page, prefix, source="native"):
                 source=source, box=list(line["bbox"]), direction=line["dir"],
                 size=max(s["size"] for s in spans), bold=any(s["flags"] & 16 for s in spans),
                 spans=[dict(text=s["text"],font=s["font"],size=s["size"],box=s["bbox"],
-                            baseline=s["origin"][1],superscript=bool(s["flags"]&1)) for s in spans]))
+                            baseline=s["origin"][1],origin=s["origin"],glyph_flags=s["flags"],
+                            superscript=bool(s["flags"]&1)) for s in spans]))
             if replacements:
                 rec=records[-1]
                 for src,span in zip(spans,rec["spans"]):
@@ -141,12 +131,46 @@ def ocr_region(page, box, language, data, prefix):
             ln["box"]=[pix.x/scale+x0*sx,pix.y/scale+y0*sy,pix.x/scale+x1*sx,pix.y/scale+y1*sy]
             # OCR font/style describes the generated overlay, not the source typeface.
             ln.pop("spans",None)
-            ln.update(size=ln["size"]*sy, bold=False, language=language, confidence=None)
+            ln.update(size=ln["size"]*sy, bold=False, language=language, confidence=None,
+                      ocr_backend="pymupdf",image_pixels=[pix.width,pix.height],review=True)
             ln["block"] = f'{prefix}-{ln["block"]}'
         return found
 
 
-def native_page(page, pid, language, ocr_data, deadline, ocr_mode="auto"):
+def recognize_region(image,plan,language,deadline,pymupdf_read=None,cli_read=None):
+    """Try configured OCR backends in order and retain the attempt provenance."""
+    engines=plan["engines"]
+    errors=[]
+    options={"pymupdf":pymupdf_read,"tesseract":cli_read}
+    for backend,cfg in engines.items():
+        read=options[backend]
+        if cfg.get("reason") or not read:
+            errors.append({"backend":backend,"reason":cfg.get("reason") or "renderer incompatible"})
+            continue
+        try:
+            lines=read(cfg)
+        except (RuntimeError,ValueError,OSError,TimeoutError) as error:
+            errors.append({"backend":backend,"reason":str(error)[:300]})
+        else:
+            image.update(ocr_backend=backend,ocr_language=language,ocr_version=cfg.get("version"),
+                         ocr_attempts=errors,ocr="review_transcription" if lines else "no_additional_text",
+                         ocr_lines=len(lines))
+            if lines:
+                image["ocr_image_pixels"]=lines[0].get("image_pixels")
+            return lines
+    image["ocr_attempts"]=errors
+    if plan["mode"]=="off":
+        image["ocr"]="disabled"
+    elif time.monotonic()>=deadline:
+        image["ocr"]="time_budget"
+    elif any("language_data_missing" in item["reason"] for item in errors):
+        image["ocr"]="language_data_missing"
+    else:
+        image["ocr"]="failed"
+    return []
+
+
+def native_page(page, pid, language, ocr_plan, deadline):
     rotation=page.rotation
     if rotation:
         page.set_rotation(0)
@@ -187,24 +211,24 @@ def native_page(page, pid, language, ocr_data, deadline, ocr_mode="auto"):
             if sum(len(ln["text"].strip()) for ln in covered) >= 45 and not any("\ufffd" in ln["text"] for ln in covered):
                 image["ocr"]="has_text_overlay"
                 continue
-            if not ocr_data or time.monotonic()>deadline:
-                reason = ("disabled" if ocr_mode=="off" else "time_budget" if ocr_data else
-                          "language_data_missing")
-                image["ocr"]=reason
-                issues.append(f'{image["id"]}: OCR {reason} ({language}); inspect original page')
-                continue
-            try:
-                recovered=ocr_region(page,image["box"],language,ocr_data,image["id"])
-                extra=[ln for ln in recovered if not any(ln["text"].strip()==n["text"].strip() and
-                           overlap_axes(n["box"], ln["box"]) for n in covered)]
-                lines+=extra
-                image["ocr"]="review_transcription" if extra else "no_additional_text"
-                image["ocr_lines"]=len(extra)
-                if not lines:
-                    issues.append(image["id"]+": OCR yielded no readable text")
-            except Exception as exc:
-                image["ocr"]="failed"
-                issues.append(image["id"]+": "+str(exc)[:200])
+            def native_read(cfg):
+                return ocr_region(page,image["box"],language,cfg["language_data_dir"],image["id"])
+
+            def cli_read(cfg):
+                pix,bounds=native_raster(page,image["box"])
+                return tesseract_lines(pix.tobytes("ppm"),(pix.width,pix.height),bounds,
+                                       image["id"],language,cfg,deadline)
+
+            recovered=recognize_region(image,ocr_plan,language,deadline,native_read,cli_read)
+            extra=[ln for ln in recovered if not any(ln["text"].strip()==n["text"].strip() and
+                       overlap_axes(n["box"],ln["box"]) for n in covered)]
+            lines+=extra
+            image["ocr_lines"]=len(extra)
+            if image["ocr"] not in {"review_transcription","no_additional_text"}:
+                reasons="; ".join(item["reason"] for item in image["ocr_attempts"])
+                issues.append(f'{image["id"]}: OCR {image["ocr"]} ({language}) {reasons}; inspect original page')
+            elif not lines:
+                issues.append(image["id"]+": OCR yielded no readable text")
         if any("\ufffd" in ln["text"] for ln in lines):
             issues.append("replacement character in text; compare source rendering")
         ocr_ids=[ln["id"] for ln in lines if ln["source"]=="ocr"]
@@ -245,14 +269,33 @@ def poppler_pages(path, timeout):
     exe=shutil.which("pdftotext")
     if not exe:
         raise RuntimeError("pdftotext unavailable")
-    run=subprocess.run([exe,"-bbox-layout","-enc","UTF-8",str(path),"-"],capture_output=True,timeout=timeout)
+    run=subprocess.run([exe,"-bbox-layout","-cropbox","-enc","UTF-8",str(path),"-"],capture_output=True,timeout=timeout)
     if run.returncode:
         raise RuntimeError("pdftotext failed: "+run.stderr.decode("utf-8","replace")[-200:])
     return ET.fromstring(run.stdout).findall(".//{*}page")
 
 
-def fallback_page(obj,number,pid,engine):
+def poppler_rotations(path,count,timeout):
+    exe=shutil.which("pdfinfo")
+    if not exe:
+        return {}
+    try:
+        job=subprocess.run([exe,"-f","1","-l",str(count),"-box",str(path)],
+                           capture_output=True,timeout=timeout)
+    except (OSError,subprocess.TimeoutExpired):
+        return {}
+    if job.returncode:
+        return {}
+    metadata=job.stdout.decode("utf-8","replace")
+    return {int(page):int(rotation) for page,rotation in
+            re.findall(r"(?m)^Page\s+(\d+)\s+rot:\s+(\d+)",metadata)}
+
+
+def fallback_page(obj,number,pid,engine,path,language,ocr_plan,deadline,rotation=None,label=None):
     lines=[]
+    images=[]
+    issues=[f"{engine}: inspect tables, formulas and scans on source page"]
+    coverage=None
     if engine=="poppler":
         width,height=float(obj.get("width")),float(obj.get("height"))
         for idx,block in enumerate(obj.findall(".//{*}block")):
@@ -261,10 +304,33 @@ def fallback_page(obj,number,pid,engine):
                 if words:
                     lines.append(dict(id=f"{pid}-l{len(lines)+1}",text=" ".join(w.text or "" for w in words),
                         source="poppler_words",block=idx+1,block_line=len(lines)+1,box=[float(node.get(k)) for k in ("xMin","yMin","xMax","yMax")]))
-        tag_lines(lines)
         native_ids=[r["id"] for r in lines]
         method="pending_document_layout"
         coords="Poppler displayed page, top-left, PDF points"
+        if not lines:
+            try:
+                image,pixels,bounds,ink=poppler_raster(path,number,width,height,deadline)
+            except (RuntimeError,OSError,TimeoutError,ValueError) as error:
+                issues.append(str(error))
+            else:
+                coverage="image_only" if ink else "blank"
+                if ink:
+                    region={"id":pid+"-scan","box":bounds,"kind":"page_review_region",
+                            "ocr_image_pixels":list(pixels)}
+                    images.append(region)
+                    def cli_read(cfg):
+                        return tesseract_lines(image,pixels,bounds,region["id"],language,cfg,deadline)
+
+                    lines=recognize_region(region,ocr_plan,language,deadline,cli_read=cli_read)
+                    if lines:
+                        coverage="scanned_ocr"
+                    else:
+                        issues.extend(["OCR "+region["ocr"],*(item["reason"] for item in region["ocr_attempts"])])
+                    if not bounds:
+                        coords="page only"
+                        method="unmatched_poppler_raster_dimensions"
+                        issues.append("Poppler raster dimensions differ from text page; OCR coordinates withheld")
+        tag_lines(lines) 
     else:
         width,height=float(obj.mediabox.width),float(obj.mediabox.height)
         for s in (obj.extract_text() or "").splitlines():
@@ -272,7 +338,8 @@ def fallback_page(obj,number,pid,engine):
                 lines.append(dict(id=f"{pid}-l{len(lines)+1}",text=s,source="pypdf",box=None,role="text"))
         native_ids=[r["id"] for r in lines]
         coords,method="page only","native"
-    return dict(id=pid,page=number,width=width,height=height,rotation=None,label=None,coordinate_system=coords,lines=lines,
-                native_order=native_ids,order_method=method,tables=[],images=[],
-                coverage=dict(kind="native" if lines else "unknown",native_lines=len(lines),ocr_lines=0),
-                issues=[f"{engine}: inspect tables, formulas and scans on source page"])
+    return dict(id=pid,page=number,width=width,height=height,rotation=rotation,label=label,coordinate_system=coords,lines=lines,
+                native_order=native_ids,order_method=method,tables=[],images=images,
+                coverage=dict(kind=coverage or ("native" if lines else "unknown"),native_lines=len(native_ids),
+                              ocr_lines=sum(line["source"]=="ocr" for line in lines)),
+                issues=issues)

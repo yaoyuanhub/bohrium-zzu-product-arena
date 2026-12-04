@@ -2,8 +2,10 @@
 import re
 from structure import union
 
-SUP = str.maketrans("0123456789+-=()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾")
-SUB = str.maketrans("0123456789+-=()", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎")
+SUP = str.maketrans("0123456789+-=()abcdefghijklmnoprstuvwxyz",
+                    "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ")
+SUB = str.maketrans("0123456789+-=()aehijklmnoprstuvx",
+                    "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ")
 HAN = r"[\u3400-\u9fff\uf900-\ufaff]"
 
 
@@ -15,13 +17,16 @@ def script_display(line):
         delta = span["baseline"]-prior["baseline"]
         gap = span["box"][0]-prior["box"][2]
         raw = span.get("display_text",span["text"])
-        if (not re.fullmatch(r"[0-9+\-=()]+",raw) or
+        mapping=SUB if delta>0 else SUP
+        if (not raw or any(ord(ch) not in mapping for ch in raw) or
+                (re.search("[a-z]",raw) and len(raw)>2) or
                 not re.search(r"[\w)\]]$", prior["text"]) or span["size"]>.88*prior["size"] or
                 abs(delta)<.14*prior["size"] or not -.3*prior["size"]<=gap<=.45*prior["size"]):
             continue
-        span.update(display_text=raw.translate(SUB if delta>0 else SUP),
+        span.update(display_text=raw.translate(mapping),
                     position="subscript" if delta>0 else "superscript",
-                    method="adjacent smaller glyphs at shifted baseline")
+                    method="adjacent smaller glyphs at shifted baseline",
+                    evidence={"x_gap":gap,"baseline_delta":delta,"relative_size":span["size"]/prior["size"]})
     if any("display_text" in span for span in spans):
         line["display_text"] = "".join(span.get("display_text",span["text"]) for span in spans)
 
@@ -76,12 +81,17 @@ def structure_page(page):
         inline=re.search(r"\((\d+[a-z]?)\)\s*$",ln["text"])
         number=inline[0] if inline else None
         label_id=None
+        label_box=None
         if near and not number:
             label=min(near,key=lambda l:l["box"][0])
             number,label_id=label["text"],label["id"]
+            label_box=label["box"]
+        formula_box=union([ln["box"],label_box]) if label_box else ln["box"]
+        crop=[max(0,formula_box[0]-8),max(0,formula_box[1]-16),
+              min(page["width"],formula_box[2]+8),min(page["height"],formula_box[3]+16)]
         formulae.append(dict(id=f'{page["id"]}-eq{len(formulae)+1}',line_id=ln["id"],box=ln["box"],
                              raw=ln["text"],display_text=ln.get("display_text",ln["text"]),tokens=tokens,
-                             review=True,number_candidate=number,number_source=label_id))
+                             review=True,crop_box=crop,number_candidate=number,number_source=label_id))
     page["equations"]=formulae
     captions=[ln for ln in lines if ln["role"]=="figure_caption" and ln["box"]]
     for caption in captions:

@@ -74,31 +74,44 @@ def boundary_prose(line, page, side, ocr_pair):
     return line.get("size",0)<=1.35*median(peer.get("size",0) for peer in peers)
 
 
-def page_turns(pages):
+def page_turns(pages, decisions=None):
     """Suggest visible hyphen continuations across adjacent physical pages."""
     joins = []
     for before, after in zip(pages, pages[1:]):
+        decision = {"physical_pages":[before["page"],after["page"]],"status":"rejected"}
+        if decisions is not None:
+            decisions.append(decision)
         if after["page"] != before["page"] + 1:
+            decision["reason"]="physical pages are not adjacent"
             continue
         ends = [[line for line in page["lines"] if line["role"] not in
                  {"running_header", "running_footer", "page_number"}]
                 for page in (before, after)]
         if not all(ends):
+            decision["reason"]="body endpoints missing after removing repeated edges"
             continue
         left, right = ends[0][-1], ends[1][0]
+        decision["anchors"]=[left["id"],right["id"]]
+        decision["excluded_edge_lines"]=[
+            [line["id"] for line in p["lines"] if line["role"] in {"running_header","running_footer","page_number"}]
+            for p in (before,after)]
         ocr_pair = any(line["source"]=="ocr" for line in (left,right))
         if (any(not line["box"] or line.get("direction",[1,0])[0]<.95 for line in (left,right)) or
                 not boundary_prose(left,before,"left",ocr_pair) or
                 not boundary_prose(right,after,"right",ocr_pair)):
+            decision["reason"]="endpoints lack aligned prose roles or source coordinates"
             continue
         if left["box"][1] < .60 * before["height"] or right["box"][3] > .35 * after["height"]:
+            decision["reason"]="endpoints outside page-turn bands"
             continue
         left_column, right_column = left.get("column"), right.get("column")
         if (left_column and left_column["index"]!=left_column["count"]) or (
                 right_column and right_column["index"]!=1) or any("spans only part" in p["order_method"] for p in (before,after)):
+            decision["reason"]="endpoints are not the boundary columns of reading order"
             continue
         tail, head = left["text"].rstrip(), right["text"].lstrip()
         if not re.search(r"[^\W\d_][\-‐\u00ad]$", tail) or not re.match(r"[^\W\d_]", head) or not head[0].islower():
+            decision["reason"]="no literal letter-hyphen and lowercase letter at the join"
             continue
         anchors = [anchor(left,before),anchor(right,after)]
         ocr = [item for item in anchors if item["source"]=="ocr"]
@@ -109,23 +122,31 @@ def page_turns(pages):
         if ocr:
             if any(len(re.findall(r"[^\W\d_]+",line["text"]))<minimum
                    for line,minimum in ((left,2),(right,3))):
+                decision["reason"]="insufficient OCR prose context"
                 continue
             left_y = sum(left["box"][1::2])/(2*before["height"])
             right_y = sum(right["box"][1::2])/(2*after["height"])
             x_shift = abs(left["box"][0]/before["width"]-right["box"][0]/after["width"])
             if not .66<=left_y<=.91 or not .095<=right_y<=.30:
+                decision["reason"]="OCR endpoints outside the restricted body bands"
                 continue
             if ((not left_column and not right_column and x_shift>.09) or
                     any("review" in p["order_method"] or any(not e["accepted"] for e in p.get("reading_order_evidence",[]))
                         for p in (before,after))):
+                decision["reason"]="OCR page edges are not aligned or layout needs review"
                 continue
             lexical = ocr_word_reason(tail,head)
             if not lexical:
+                decision["reason"]="OCR join lacks recognizable word fragments"
                 continue
             reasons.append(lexical)
             known = [item["confidence"] for item in ocr if item["confidence"] is not None]
             tier = ("ocr_low_confidence" if known and min(known)<75 else
                     "ocr_only" if len(ocr)==2 else "mixed_ocr")
+        decision.update(status="candidate",tier=tier,
+                        body_y=[left["box"][1]/before["height"],right["box"][3]/after["height"]],
+                        columns=[left_column,right_column],
+                        ocr_confidence=[item.get("confidence") for item in anchors])
         joins.append({"anchors":anchors,"prefix":tail[:-1],"hyphen":tail[-1],"suffix":head,
                       "spellings":{"with_hyphen":tail+head,"without_hyphen":tail[:-1]+head},
                       "tier":tier,"needs_visual_review":bool(ocr),"basis":reasons})
@@ -236,7 +257,7 @@ def table_profile(table):
 
 
 def numeric_cell(cell):
-    return measurement(cell["text"])["kind"] not in {"blank","missing","unparsed"}
+    return measurement(cell["text"])["kind"] not in {"blank","missing","not_applicable","unparsed"}
 
 
 def compare_column_geometry(before, after, a, b):
@@ -297,7 +318,7 @@ def continuation(before, after, previous, following, inherited_headers):
     numeric = {c["col"] for row in rows_a for c in row
                if c["id"] not in head_ids and numeric_cell(c)}
     if (not repeated and not numeric) or any(not numeric.issubset(
-            {c["col"] for c in row if numeric_cell(c) or measurement(c["text"])["kind"] in {"blank","missing"}}
+            {c["col"] for c in row if numeric_cell(c) or measurement(c["text"])["kind"] in {"blank","missing","not_applicable"}}
             ) for row in data):
         return None,"numeric column profile changed"
     if not data:
@@ -362,13 +383,20 @@ def heading(line, page):
 
 def object_index(pages, continuations):
     groups = {}
+    scope = "body"
+    appendix = re.compile(r"^\s*(?:appendix\s+([A-Z0-9]+)(?:[:.]\s*|\s*$|\s+)|附录\s*([A-Z0-9一二三四五六七八九十]+))",re.I)
     linked = {link["continued_by"]:link["previous"] for link in continuations}
     for page in pages:
         table_refs = {table.get("caption_id"):table for table in page["tables"]}
         for line in page["lines"]:
+            start=appendix.match(line["text"])
+            if start and (line.get("bold") or line["role"] in {"heading","heading_candidate"}
+                          or start.end()==len(line["text"])):
+                scope="appendix "+(start[1] or start[2]).upper()
             for match in OBJECT_REF.finditer(line["text"]):
                 kind,number = object_parts(match)
-                group = groups.setdefault((kind,number),dict(kind=kind,number=number,captions=[],mentions=[]))
+                group = groups.setdefault((kind,number,scope),
+                                          dict(kind=kind,number=number,scope=scope,captions=[],mentions=[]))
                 item = anchor(line,page)
                 if line["role"]==kind+"_caption" and line.get("number")==number and not line["text"][:match.start()].strip():
                     table = table_refs.get(line["id"])
@@ -387,6 +415,21 @@ def object_index(pages, continuations):
     return list(groups.values())
 
 
+def object_lookup(phrase,layout,limit):
+    query=OBJECT_REF.fullmatch(phrase.strip().rstrip("."))
+    if not query:
+        return None
+    kind,number=object_parts(query)
+    groups=[]
+    for item in layout.get("figure_table_index",[]):
+        if item["kind"]!=kind or item["number"]!=number:
+            continue
+        groups.append({"form":"object_reference","kind":kind,"number":number,"scope":item.get("scope","body"),
+                       "anchors":(item["captions"]+item["mentions"])[:max(2,limit)],"status":item["status"],
+                       "first_mention":item["first_mention"]})
+    return groups[:limit] or None
+
+
 def evidence_records(file, page):
     types = [(page,"page"),*((line,line["role"]) for line in page["lines"])]
     for field,role in (("blocks","block"),("equations","formula"),("images","region")):
@@ -398,6 +441,7 @@ def evidence_records(file, page):
         raw = record.get("text",record.get("raw",record.get("caption")))
         yield {"id":record["id"],"file":file,"physical_page":page["page"],"role":role,
                "text":raw,"display_text":record.get("display_text",raw),"box":record.get("box"),
+               "crop_box":record.get("crop_box"),
                "source":record.get("source", record.get("method", page["coordinate_system"])),
                "review":bool(record.get("review") or record.get("source")=="ocr")}
 
@@ -409,7 +453,8 @@ def document_views(doc, out):
         if page["coordinate_system"]!="page only":
             page["lines"],page["order_method"],page["reading_order_evidence"] = ordered_lines(page["lines"],page["tables"],page["width"])
         structure_page(page)
-    turns = page_turns(pages)
+    turn_review=[]
+    turns=page_turns(pages,turn_review)
     continuations, rejects = continued_tables(pages)
     inherited = {cell_id: headers for link in continuations
                  for cell_id, headers in link["column_headers"].items()}
@@ -460,7 +505,7 @@ def document_views(doc, out):
                evidence=ledger.as_posix(),tables_tsv=tables.as_posix(),table_continuations=continuations)
     write(out / layout, {"source": doc["path"], "sha256": doc["sha256"], "pages": doc["pages"],
                          "headings": headings, "body_paragraphs": paragraphs, "objects": objects,
-                         "bookmarks": doc.get("bookmarks", []), "cross_page_words": turns,
+                         "bookmarks": doc.get("bookmarks", []), "cross_page_words": turns,"cross_page_review":turn_review,
                          "figure_table_index": object_index(pages,continuations),
                          "tables":[{**table,"physical_page":page["page"]} for page in pages for table in page["tables"]],
                          "formulas":[{**eq,"physical_page":page["page"]} for page in pages for eq in page["equations"]],

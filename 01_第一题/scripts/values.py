@@ -7,7 +7,8 @@ from statistics import median
 
 from structure import union
 
-MISSING = {"–", "—", "-", "−", "n/a", "na", "nd", "…"}
+MISSING = {"–", "—", "-", "−", "na", "nd", "…"}
+NOT_APPLICABLE = {"n/a","not applicable","不适用"}
 NUMBER = r"[+\-−]?(?:\d+(?:[.,]\d+)*|\.\d+)(?:[eE][+\-−]?\d+)?"
 READING = re.compile(
     rf"(?P<op><=|>=|[<>≤≥~≈∼])?\s*(?P<value>{NUMBER})"
@@ -22,6 +23,8 @@ UNIT = re.compile(r"\s*[\[(]([^\])]+)[\])]\s*$")
 
 def measurement(text):
     clean = " ".join(text.split())
+    if clean.casefold() in NOT_APPLICABLE:
+        return {"kind":"not_applicable"}
     match = READING.fullmatch(clean)
     if match is None:
         kind = "blank" if not clean else "missing" if clean.casefold() in MISSING else "unparsed"
@@ -48,7 +51,17 @@ def header_cells(table):
     first = [cell for cell in table["cells"] if cell["row"] == 1 and cell.get("box")]
     if not first or any(measurement(cell["text"])["kind"] not in {"unparsed", "blank"} for cell in first):
         return []
-    return first
+    if not any(cell["colspan"]>1 for cell in first):
+        return first
+    # A spanning parent plus a full following label row can define leaf
+    # headings. Require numeric body rows so words in a text table do not
+    # silently become a multi-level header.
+    children=[cell for cell in table["cells"] if cell["row"]==2 and cell.get("box")]
+    numeric_body=any(cell["row"]>2 and measurement(cell["text"])["kind"] not in
+                     {"unparsed","blank","missing","not_applicable"} for cell in table["cells"])
+    valid_children=(len(children)>=2 and all(measurement(cell["text"])["kind"] in {"unparsed","blank"}
+                                             for cell in children))
+    return first+children if valid_children and numeric_body else first
 
 
 def logical_rows(table, lines):
@@ -69,7 +82,7 @@ def logical_rows(table, lines):
         if cells[0]["col"] != 1 or len(labels) < 2:
             continue
         numeric = [group for group in by_cell[1:] if group and
-                   all(measurement(line["text"])["kind"] not in {"blank", "missing", "unparsed"}
+                   all(measurement(line["text"])["kind"] not in {"blank", "missing", "not_applicable", "unparsed"}
                        for line in group)]
         if not numeric:
             continue
@@ -123,6 +136,13 @@ def enrich(pages, source):
                     cell["column_headers"] = cells_by_id[cell["physical_cell_id"]]["column_headers"]
                 label = cells_by_id.get(cell.get("row_label"), {})
                 heads = [cells_by_id[key] for key in cell.get("column_headers", []) if key in cells_by_id]
+                source_lines=[lines_by_id[key] for key in cell["line_ids"] if key in lines_by_id]
+                raw_from_lines=" ".join(line["text"] for line in source_lines)
+                shown_from_lines="\n".join(line.get("display_text",line["text"]) for line in source_lines)
+                if (" ".join(raw_from_lines.split())==" ".join(cell["text"].split()) and
+                        any(line.get("display_text",line["text"])!=line["text"] for line in source_lines)):
+                    cell["display_text"]=shown_from_lines
+                    cell["display_evidence"]=[line["id"] for line in source_lines if "display_text" in line]
                 reading = measurement(cell["text"])
                 explicit = reading.get("unit")
                 units = [{"text": match[1], "id": head.get("unit_anchor", head["id"])}
@@ -143,19 +163,22 @@ def enrich(pages, source):
                             value_source=location(cell["id"]), row_source=location(cell.get("row_label")),
                             header_sources=[location(head["id"]) for head in heads],
                             unit_sources=units, unit_conflict=len({unicodedata.normalize("NFKC",item["text"]) for item in units}) > 1,
-                            footnotes=notes, is_header=cell["id"] in heading_ids)
+                            footnotes=notes,footnote_sources=[location(key) for key in notes],
+                            is_header=cell["id"] in heading_ids)
                 if not cell["box"] or cell.get("state")=="rule_artifact":
                     cell["measurement"] = {"kind": cell.get("state", "unaligned"), **(
                         {"unit":reading["unit"]} if "unit" in reading else {})}
 
 
-def query(pages, row, column, number=None, table=None):
+def query(pages, row, column, number=None, table=None, printed_number=None):
     matches = []
     for page in pages:
         if number is not None and page["page"] != number:
             continue
         for group in page["tables"]:
             if table is not None and group["ordinal"] != table:
+                continue
+            if printed_number is not None and name_key(group.get("number") or "")!=name_key(printed_number):
                 continue
             for cell in all_cells(group):
                 heading = cell.get("heading", "")
@@ -172,7 +195,7 @@ def query(pages, row, column, number=None, table=None):
 
 def write_tsv(path, pages):
     columns = ("file", "physical_page", "table", "table_number", "row", "column", "row_label_text",
-               "heading", "printed", "box", "id", "heading_anchor", "footnotes",
+               "heading", "printed", "display_text", "box", "id", "heading_anchor", "footnotes",
                "kind", "value", "error", "range_end", "unit")
     with path.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, columns, extrasaction="ignore", delimiter="\t")
