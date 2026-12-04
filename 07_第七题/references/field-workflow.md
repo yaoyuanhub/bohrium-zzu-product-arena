@@ -1,0 +1,24 @@
+# Field and claim review
+
+Read the masthead, applicable DOI, and actual page or record. Specify a typed original field as `lib1/key#volume`, a card with a complete labelled excerpt, or a supported registry receipt with `{"registry":"registered/path.json"}`. Every selected witness and corroborating witness must express the requested field and value. When a volume says 73, a shorter substring reading 7 cannot substantiate the correction. When a result is disputed keep the current metadata until a source establishes the right value. Treat an article identifier, issue and page as distinct. Count author order and keep editors in their original role.
+
+Check DOI registration only when the case permits outside metadata. `prepare --check-doi --doi-limit 8` queries Crossref over HTTPS with limits. `--registry` takes a case-relative Crossref export or receipt. Compare DOI, title and publication type before treating it as corroboration. Registry metadata does not determine whether a result supports the prose.
+
+For direct scientific support, quote a specific result. Pick `must_contain` and `same_clause` terms when needed. A card can use `quote` plus `prefix`, `suffix` or `occurrence`. A structured selector uses `field` and `where`. For multiple hits, inspect the matching record and use its explicit card ID. A PDF table selector uses `cell: {"row":"covered","column":"Week 8 (%)","unit":"%"}` with a unique first-column and first-row label, or 1-based physical grid indices. Validate grouped or repeated headers, units, footnotes and continuation pages in the PDF.
+
+For a manually identified grid, use `paperflow.py table --case CASE --work WORK --source paper.pdf --page 3 --x 60 180 300 --y 120 150 180 --caption "Table 1"`. The x and y values are physical boundaries in points. Use `--header-rows` for adjacent header levels and `--note-box X0 Y0 X1 Y1` to include a table note. Recheck split tables page by page.
+
+If the text layer is absent or misleading, open and read the PDF crop. Record the literal transcription with `paperflow.py transcribe --case CASE --work WORK --source paper.pdf --page 3 --box X0 Y0 X1 Y1 --quote "text"`. Pick the generated transcript card by ID. The program checks the page, rectangle and image octets. The agent is responsible for the reading. For layouts a table detector cannot recover, use a tightly cropped cell with its row and column documented in the decision.
+
+For changes expressed as percentage points or relative percentages, bind the exact selected values:
+
+```json
+{
+  "kind": "percentage-points",
+  "operands": [{"proof": 0, "value": "42"}, {"proof": 1, "value": "47"}],
+  "places": 0,
+  "claim_text": "increased by 5 percentage points"
+}
+```
+
+Add the calculation to the relevant link under `calculations`. Proof indices are zero-based within that link. Operands are baseline then follow-up. Make sure both use the same population, outcome and measurement scale. Use a separate clause and source for independent facts.

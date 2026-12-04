@@ -1,29 +1,26 @@
-# citation-sync · 参考文献与引用管理
+# citation-sync v1.0
 
-当前版本为 **v4.0**。[Skill 入口](v4.0/SKILL.md) · [使用说明](v4.0/references/field-workflow.md) · [下载 v4.0 冻结 ZIP](citation-sync-v4.0.zip) · [比赛题面](https://play.bohrium.com/challenge/product-arena-03-429cc14d)
+面向第七题「写作04｜参考文献与引用管理」的独立实现。它把候选检索、人工或 Agent 裁定、字段和引用写回、成品复核接成同一条流程。编号引用按成稿读序更新，文末书目同步生成，每次字段改变可回到原件的坐标或记录字段。
 
-给定稿件、文献库和来源材料，v4 定位原句与引文，合并可确认的重复条目，重排正文和文末书目。字段更正需回到对应出版版本的原记录或刊头。结构化材料可按同一行中的条件核对读数，并保留来源位置。
+## 快速开始
 
-从本题目录可用 Python 3.10 或更新版本运行离线示例。示例目录须为新路径。
-
-```sh
-python -B v4.0/scripts/field_demo.py citation-field-demo
-```
-
-冻结 ZIP 的 SHA-256 为 `611477846cdb568c90a79fafbe62dee3e4d8a4996824e588e052530364810cc1`。解压后根目录即为 Skill，完整源码见 [v4.0 目录](v4.0/)。
-
-## 历史版本 v1.0
-
-以下为 Bohrium「写作04｜参考文献与引用管理」的 v1.0 作品。输入为学术稿件、文献库和核验论断所需的原文。Agent 将引文定位到分句，脚本按终稿阅读顺序同步正文、图表注、附录和文末表，并保存每处改动的证据与位置。[Skill 入口](SKILL.md) · [官方题面](https://play.bohrium.com/challenge/product-arena-03-429cc14d)
-
-## 运行示例
-
-从本目录运行以下命令，需要 Python 3.9+、Node.js 和一个新的输出目录。
+Python 3.10 或以上即可运行核心流程。将本目录作为 Skill 加载，从 [SKILL.md](SKILL.md) 开始。下面的命令在新目录动态生成一份合成示例并执行准备、改稿和复核。
 
 ```sh
-python scripts/sync.py examples/plan.json demo-output
+python -B scripts/example.py --dir ./citesync-example
 ```
 
-打开 `demo-output/revised.md` 查看可编辑稿，打开 `demo-output/ledger.json` 核对原文片段、修订位置和归并依据。示例中的旧引文 [8] 会成为 [1]，并恢复原文中的校准条件。[示例说明](examples/usage.md)
+查看 `citesync-example/output/revised.md`、`references.md` 和 `author-review.md`。示例用覆盖组的原件结果修正稿件数字，并从同版刊头修正卷号。该示例仅用于演示。
 
-支持 GB/T 7714—2015 顺序编码、按照文献语言切换“等”与“et al.”的国标排版以及 APA 7。两篇条目有相同 DOI 而题名或合作者冲突时，工具会保留原键供复核。语义是否支持论断由 Agent 阅读证据判定。[编辑计划字段](references/protocol.md) · [输入适配](references/adapters.md) · [第三方版本与许可](references/dependencies.md)
+## 功能与使用边界
+
+- Markdown、纯文本、常规 Word 段落和表格、单参考文献表 JATS、独立 TeX 文件支持结构化写回。未决旧编号按范围保留。复杂 Word 域和多文件 TeX 等需要单独复查。
+- 书目可从 CSL JSON、Crossref、BibTeX、RIS、EndNote、RefWorks 与指定 XML 结构导入。纯书目任务可将转换结果回读，与原字段核对。
+- 结构化证明可用 CSV、TSV 或 JSON 的完整条件定位。PyMuPDF 可选用于 PDF 表格、坐标和人工核读裁图。论断语义、版本替换和物理页读数由执行者核准。
+- 支持常用内置样式。确定要求指定 CSL 时使用案例提供的样式和 Pandoc citeproc。Word 与 TeX 的预览依赖可用渲染器，在结果报告中记录实际的生成或缺失状态。
+
+接口见 [运行决策](references/plan.md)、[字段与论断核对](references/field-workflow.md) 和 [支持格式与依赖](references/formats.md)。源码为本轮按用户规格和公开格式文档编写。外部渲染器、出版材料和官方测试案例未随冻结包分发。
+
+## 冻结源码包
+
+公开仓库第七题目录提供 `citation-sync-v1.0.zip` 和 SHA-256 文件。解压后的入口是根目录的 `SKILL.md`。公开目录内保留的 v4.0 包仅供查阅对应历史版本。

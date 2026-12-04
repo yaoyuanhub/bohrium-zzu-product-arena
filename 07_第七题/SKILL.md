@@ -1,20 +1,44 @@
 ---
 name: citation-sync
-description: 校订学术稿件的分句引用、清理异构文献库，并在正文、图表注、附录和文末表之间同步引用。用于引文核验、重排、去重、GB/T 7714 和 APA 等样式转换。
+description: "Update citation placement, numbering, bibliography metadata and source evidence in editable scholarly manuscripts. Use for reference deduplication, reference-format conversion, DOI checks, and claim-to-source review."
 ---
 
-# 引文校订与同步 · v1.0
+# Citation sync
 
-收到稿件后，先读 /input/case.json 和 task.md（也检查 /input/task.md），再打开实际材料。对照任务里的语言、受众、编排顺序、保留/删除要求与 output_contract，清点正文、图注、表注、脚注、补充材料和旧书目。不可把练习文件当成本次输入。脚本目录相对于本 SKILL.md，平台安装位置为 /skills/weekly-skill。执行预算 900 秒、64 次模型请求，先写可用的部分结果，再补疑点。
+Read `/input/task.md`, `/input/case.json`, and the actual inputs. Identify the target editable artifact, formatting and source constraints, and exact `output_contract`. Deliver the editable artifact and its synchronized bibliography under `/app/output`. Include the original `case_id` and all required fields in `result.json`.
 
-## 从稿件到成品
+## Run the workflow
 
-1. **建立原始快照。** 在 /app/work 中保留原稿、库和证据的只读副本或路径。不要在原稿上串行替换“[1]→[2]”。若案例要求调序，先按要求生成排好章节的工作底稿，另存原稿→底稿的差异。对照源文档给段落、表格单元格和图注固定位置。多文件先按终稿阅读顺序串成可定位文本，并记录原文件与块偏移。对于已有引注字段的 Word、LaTeX 或复杂格式，先读下方适配说明。
-2. **建立两张对应表。** 第一张把每个旧标号/作者年/引用键连到相应的文献库记录；同一旧号对应两条不同记录时按出现点分别裁决。第二张按分句列出论断、原引、所需来源、候选出处、判定及理由，覆盖无标记却包含数字或外部结论的句子。区分作者自己的操作、通用定义与需证实的发现。核对主体、条件、方向、单位和版本。题录能确认身份；只有论文本身或可信的对应摘录才能确认具体结论。证据只覆盖半句，就拆开处理。保留来源缺失、间接、相反证据和无法访问的区别，逐处给出后续核对动作。
-3. **形成可重放编辑计划。** 按 [字段与判据](references/protocol.md) 填 /app/work/plan.json，参考 [最小计划](examples/plan.json)。原库可直接读 CSL/Crossref JSON、常规 BibTeX、RIS 与 EndNote tagged。CNKI 等格式、原文抽取和办公文稿按 [适配说明](references/adapters.md) 整理成可回查的工作副本。优先用出版社版核对元数据。双语题名、预印本与终版、会议与期刊扩展分别判断；跨版本更换引文必须回所选版本重核该句。记录字段原值、改值、来源。不能联网时保留验证级别，不能凭 DOI 外形判断真假。
-4. **运行并检查。** 需要 Python 3.9+ 和 Node.js（本地验证版本见第三方说明），仅用内置库，样式、处理器和中英文 locale 均已随包提供。运行 `python /skills/weekly-skill/scripts/sync.py /app/work/plan.json /app/work/pass1`。out 为新或空目录。检查 ledger.json 的 issues、uncited、字段出处、每个字符范围和渲染书目。原稿中每个旧标记都要有去向。对正文内孤立数字、文末未使用条目和图注旧号做反向核对，抽查重排后的两个远距离重复引用。支持 APA 7 和 GB/T 7714—2015 顺序编码，案例提供了独立 CSL 样式时可换用。不要把作者年按首次出现排序。修订计划后对原稿在新目录重放。
-5. **按原契约交付。** 把改后稿、同步书目、来源映射及差异等实际要求的文件放进 /app/output，路径写相对成品目录。ledger 是中间审计数据；逐个填写原 output_contract 下的字段与 case_id，保留任务要求的类型、字段名称和内嵌结果。证据给出原材料标识、段/页/表、短引、匹配理由；将工作副本的证据坐标映回原始材料。解释重要的未引用/已删除条目。缩小尚无证据的陈述须符合任务的改写权限；否则就近标注待核。分别注明材料缺失、无法判定和执行失败。检查 JSON 可解析、文件真实存在且可继续编辑。用 `python /skills/weekly-skill/scripts/check_case.py /input/case.json /app/output/result.json` 做结构复核，描述性契约仍须人工逐项核对。
+Use the scripts next to this Skill. The installed default uses the following locations.
 
-## 快速复现与恢复
+```sh
+S=/skills/weekly-skill/scripts
+W=/app/work/citation
+C=/input/case.json
+O=/app/output
+python -B "$S/sync.py" inspect --case "$C" --work "$W"
+python -B "$S/paperflow.py" prepare --case "$C" --work "$W"
+```
 
-从技能根目录运行 `python scripts/sync.py examples/plan.json work-demo`。示例输入和预期读法见 [示例说明](examples/usage.md)。字符锚点不唯一、元数据冲突、旧引残余、缺据和损坏输入的处置见 [字段与判据](references/protocol.md)。资源归属、样式版本和更新后的回归范围见 [依赖说明](references/dependencies.md)。无 Node 时优先用本地已安装的 Pandoc --citeproc 与随包 CSL；如只能逐条排版，保留稳定键、证据账与待核说明，勿宣称完成自动 CSL 校验。
+- Choose the manuscript from the task if there are multiple candidates. Rerun prepare with `--draft relative/path`. For a new manuscript, first write an editable draft in the case workspace from the original materials. Use a working case copy that carries the exact original `case_id` and contract, with its materials and draft available beside it. For a reference-only deliverable use `--mode catalog`.
+- If time is short and an actual editable draft exists, `sync.py checkpoint --case "$C" --draft relative/path --out "$O"` saves an early copy. The final run replaces the checkpoint on successful publication.
+- Open `review.md` for the first decisions, `session.json` for the complete unit list, `fields-index.json` for original metadata, and `field-review.json` for possible corrections. Use search before opening long extracted pages. Inspect the original page or experimental row before accepting numerical matches.
+- Write decisions to `decisions.json`. Keep evidence location close to each clause. Cite individual papers within a group only for the contribution they actually support. Retain editor/author roles and publication versions. If two statements share a number, use conditions, units, results, and the original row or table cell to resolve the distinction.
+- Map required contract fields from actual artifacts or verified facts. Confirm whether attachments and real previews are required. For source restrictions keep the default offline behavior.
+
+```sh
+python -B "$S/paperflow.py" search --case "$C" --work "$W" --query "group outcome week 8"
+python -B "$S/paperflow.py" search --case "$C" --work "$W" --source results.csv --field recovery --where '{"site":"Dock","visit":"week 8"}'
+python -B "$S/paperflow.py" finish --case "$C" --work "$W" --out "$O"
+python -B "$S/sync.py" verify --case "$C" --out "$O"
+```
+
+Open the editable output and `references.md`. Check `author-review.md`, the ledger, and the submitted `result.json` against the actual task. The program replays field provenance and citation decisions from original inputs. The agent still judges whether a selected passage supports the scientific wording and whether the manuscript meets its intended audience and format. When some sources are missing, retain the usable portion and describe the exact open issue.
+
+## Read when needed
+
+- [Workspace, artifacts and recovery](references/workspace.md)
+- [Decision and low-level plan interfaces](references/plan.md)
+- [Field, source and numerical evidence](references/field-workflow.md)
+- [Input formats, styles and dependencies](references/formats.md)
+- [Identity, numbering and verification](references/methods.md)
