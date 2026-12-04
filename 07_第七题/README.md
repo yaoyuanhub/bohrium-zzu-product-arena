@@ -1,6 +1,20 @@
 # citation-sync · 参考文献与引用管理
 
-本目录是 Bohrium「写作04｜参考文献与引用管理」的 v1.0 作品。输入为学术稿件、文献库和核验论断所需的原文。Agent 将引文定位到分句，脚本按终稿阅读顺序同步正文、图表注、附录和文末表，并保存每处改动的证据与位置。[Skill 入口](SKILL.md) · [官方题面](https://play.bohrium.com/challenge/product-arena-03-429cc14d)
+当前版本为 **v4.0**。[Skill 入口](v4.0/SKILL.md) · [使用说明](v4.0/references/field-workflow.md) · [下载 v4.0 冻结 ZIP](citation-sync-v4.0.zip) · [比赛题面](https://play.bohrium.com/challenge/product-arena-03-429cc14d)
+
+给定稿件、文献库和来源材料，v4 定位原句与引文，合并可确认的重复条目，重排正文和文末书目。字段更正需回到对应出版版本的原记录或刊头。结构化材料可按同一行中的条件核对读数，并保留来源位置。
+
+从本题目录可用 Python 3.10 或更新版本运行离线示例。示例目录须为新路径。
+
+```sh
+python -B v4.0/scripts/field_demo.py citation-field-demo
+```
+
+冻结 ZIP 的 SHA-256 为 `611477846cdb568c90a79fafbe62dee3e4d8a4996824e588e052530364810cc1`。解压后根目录即为 Skill，完整源码见 [v4.0 目录](v4.0/)。
+
+## 历史版本 v1.0
+
+以下为 Bohrium「写作04｜参考文献与引用管理」的 v1.0 作品。输入为学术稿件、文献库和核验论断所需的原文。Agent 将引文定位到分句，脚本按终稿阅读顺序同步正文、图表注、附录和文末表，并保存每处改动的证据与位置。[Skill 入口](SKILL.md) · [官方题面](https://play.bohrium.com/challenge/product-arena-03-429cc14d)
 
 ## 运行示例
 
