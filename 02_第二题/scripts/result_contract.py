@@ -12,7 +12,8 @@ from common import json_text, nonempty, require, text_list
 PATHS = {"case_id": ["case_id"], "status": ["status"], "segments": ["sections"],
          "sources": ["sources"], "uncertainties": ["uncertainties"], "changes": ["change_records"]}
 FIELDS = {"id": "id", "locator": "anchor", "original": "source", "translation": "translation", "pages": "pages"}
-ROW_FIELDS = set(FIELDS.values()) | {"status", "note", "source_issue", "term_links", "review_notes"}
+ROW_FIELDS = set(FIELDS.values()) | {"segment_id", "source_location", "target", "glossary_ids", "translation_note",
+                                    "antecedent", "status", "note", "source_issue", "term_links", "review_notes"}
 STATES = {"partial": "partial", "complete": "complete"}
 SCHEMA_MARKERS = {"$schema", "type", "properties", "required", "$ref", "allOf", "anyOf", "oneOf", "additionalProperties"}
 ANNOTATIONS = {"$schema", "$id", "$comment", "title", "description", "examples", "default", "deprecated",
@@ -58,7 +59,7 @@ def mapping(adapter):
         require(left[:shared] != right[:shared], "Adapter paths overlap")
     require(isinstance(fields, dict) and fields and all(nonempty(key) and isinstance(value, str) and
             value in ROW_FIELDS for key, value in fields.items()), "Invalid section_fields")
-    require(isinstance(states, dict) and set(states) == set(STATES) and
+    require(isinstance(states, dict) and set(STATES) <= set(states) <= {"partial", "complete", "unreadable", "failed"} and
             all(type(value) in (str, int, float, bool) for value in states.values()) and
             states["partial"] != states["complete"], "Adapter needs distinct partial and complete states")
     require(isinstance(base, dict), "Adapter base must be an object")
@@ -223,11 +224,13 @@ def validate(case, result, confirmed=False):
             "manual_checks": sorted(unsupported)}
 
 
-def build(case, adapter, alignment, report, sources, uncertainties, changes, complete, confirmed=False):
+def build(case, adapter, alignment, report, sources, uncertainties, changes, complete, confirmed=False,
+          alternative=None):
     schema_for(case)
     paths, fields, states, result = mapping(adapter)
-    segments = [{target: row[source] for target, source in fields.items() if source in row}
-                for row in alignment if row["translation"].strip()]
+    records = [{**row, "segment_id": row["id"], "target": row["translation"]} for row in alignment]
+    segments = [{target: row[source] for target, source in fields.items() if source in row and row[source] is not None}
+                for row in records if row["translation"].strip()]
     notes = copy.deepcopy(uncertainties)
     notes.extend({"note": warning} for warning in report["inventory_warnings"])
     by_id = {row["id"]: row for row in alignment}
@@ -239,7 +242,8 @@ def build(case, adapter, alignment, report, sources, uncertainties, changes, com
                       "note": row.get("note") or issue.get("detail") or issue["code"]})
     if not complete and not notes:
         notes.append({"note": "Final scope, facts and contract confirmation is pending."})
-    values = dict(case_id=case["case_id"], status=states["complete" if complete else "partial"],
+    status = states["complete"] if complete else states.get(alternative, states["partial"])
+    values = dict(case_id=case["case_id"], status=status,
                   segments=segments, sources=sources, uncertainties=notes, changes=changes)
     for key, path in paths.items():
         assign(result, path, values[key])

@@ -1,0 +1,4 @@
+term_id	source_term	target_term	source_segment_id	note	bind_quantity
+reference-channel	reference channel	参考通道	l0003	稳定时间参考组	true
+trial-channel	trial channel	试验通道	l0003	稳定时间试验组	true
+estimator	estimator	估计器	l0005	依原句定义	false

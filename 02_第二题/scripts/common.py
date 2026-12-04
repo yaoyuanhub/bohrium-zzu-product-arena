@@ -7,6 +7,10 @@ from pathlib import Path
 
 
 def read_json(path):
+    return parse_json(Path(path).read_text(encoding="utf-8-sig"))
+
+
+def parse_json(text):
     def unique(items):
         result = {}
         for key, value in items:
@@ -17,8 +21,7 @@ def read_json(path):
     def invalid(value):
         raise ValueError(f"Invalid JSON constant: {value}")
 
-    return json.loads(Path(path).read_text(encoding="utf-8-sig"),
-                      object_pairs_hook=unique, parse_constant=invalid)
+    return json.loads(text, object_pairs_hook=unique, parse_constant=invalid)
 
 
 def json_text(value):
@@ -86,21 +89,35 @@ def validate_inventory(inventory):
 
 def validate_glossary(terms, ids):
     require(isinstance(terms, list), "Glossary must be an array")
-    seen = set()
+    seen = []
+    term_ids = set()
     for term in terms:
         require(isinstance(term, dict) and nonempty(term.get("source")) and
                 nonempty(term.get("target")), "Each term needs source and target")
         scopes = term.get("ids", [])
-        require(text_list(scopes) and set(scopes) <= ids and len(set(scopes)) == len(scopes),
+        require(text_list(scopes) and (ids is None or set(scopes) <= ids) and len(set(scopes)) == len(scopes),
                 f"{term['source']}: invalid glossary ids")
-        require(text_list(term.get("aliases", [])), f"{term['source']}: invalid aliases")
+        for field in ("aliases", "source_aliases", "retired_target_terms", "ids"):
+            values = term.get(field, [])
+            require(text_list(values) and len(values) == len(set(values)) and all(
+                    "|" not in value and value == value.strip() for value in values),
+                    f"{term['source']}: invalid glossary {field}")
         for field in ("case_sensitive", "bind_quantity"):
             require(type(term.get(field, False)) is bool, f"{term['source']}: invalid {field}")
-        sensitive = term.get("case_sensitive", False)
-        for previous, previous_sensitive, previous_ids in seen:
-            same = (previous == term["source"] if sensitive and previous_sensitive
-                    else previous.casefold() == term["source"].casefold())
-            overlaps = not scopes or not previous_ids or bool(set(scopes) & previous_ids)
+        term_id, origin = term.get("term_id"), term.get("source_segment_id")
+        require(nonempty(term_id) and term_id not in term_ids, "Glossary term_id must be nonempty and unique")
+        require(isinstance(origin, str) and isinstance(term.get("note"), str) and
+                (not origin or ids is None or (origin in ids and (not scopes or origin in scopes))),
+                f"{term_id}: glossary origin is outside the inventory or scope")
+        term_ids.add(term_id)
+        labels = {term["source"], *term.get("source_aliases", [])}
+        for previous, previous_labels in seen:
+            if term["case_sensitive"] and previous["case_sensitive"]:
+                same = labels & previous_labels
+            else:
+                same = {label.casefold() for label in labels} & {label.casefold() for label in previous_labels}
+            previous_ids = previous["ids"]
+            overlaps = not scopes or not previous_ids or bool(set(scopes).intersection(previous_ids))
             require(not (same and overlaps), f"{term['source']}: overlapping glossary definitions")
-        seen.add((term["source"], sensitive, frozenset(scopes)))
+        seen.append((term, labels))
     return terms

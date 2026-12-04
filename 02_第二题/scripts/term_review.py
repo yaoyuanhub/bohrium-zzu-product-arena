@@ -41,6 +41,19 @@ def matches(text, labels, sensitive=False):
     return list(re.finditer(pattern, text, 0 if sensitive else re.I)) if pattern else []
 
 
+def source_terms(term):
+    return [term["source"], *term["source_aliases"]]
+
+
+def applies(term, key):
+    return not term["ids"] or key in term["ids"]
+
+
+def relevant_terms(block, terms):
+    return [term for term in terms if applies(term, block["id"]) and
+            matches(block["source"], source_terms(term), term["case_sensitive"])]
+
+
 def quote_span(sentence, quote):
     if not nonempty(quote):
         return None
@@ -54,26 +67,35 @@ def audit_terms(block, text, terms, links):
     key = block["id"]
     originals, translations = sentences(block["source"]), sentences(text)
     rows, issues = [], []
-    names = {term["source"] for term in terms if not term.get("ids") or key in term["ids"]}
-    link_keys = Counter((item["term"], item["source_sentence"], item["occurrence"]) for item in links)
+    terms = relevant_terms(block, terms)
+    aliases = {name: term["term_id"] for term in terms for name in [term["term_id"], *source_terms(term)]}
+    keys = [(aliases.get(item["term"], item["term"]), item["source_sentence"], item["occurrence"]) for item in links]
+    link_keys = Counter(keys)
     used = set()
     for term in terms:
         name = term["source"]
-        if name not in names or (term.get("ids") and key not in term["ids"]):
-            continue
+        term_id = term["term_id"]
         labels = [term["target"], *term.get("aliases", [])]
-        sensitive = term.get("case_sensitive", False)
-        counts = [len(matches(sentence, [name], sensitive)) for sentence in originals]
+        sensitive = term["case_sensitive"]
+        source_hits = [matches(sentence, source_terms(term), sensitive) for sentence in originals]
+        counts = [len(hits) for hits in source_hits]
         found = {i: matches(sentence, labels, sensitive) for i, sentence in enumerate(translations, 1)}
+        for number, sentence in enumerate(translations, 1):
+            for hit in matches(sentence, term["retired_target_terms"], sensitive):
+                if any(allowed.start() <= hit.start() and hit.end() <= allowed.end() and
+                       allowed.span() != hit.span() for allowed in found[number]):
+                    continue
+                issues.append({"code": "retired_target_term", "term": name, "term_id": term_id,
+                               "target_sentence": number, "target_text": sentence, "matched": hit.group(),
+                               "preferred": term["target"]})
         if not any(counts):
             continue
         accepted = {}
         claimed = {}
-        for link in links:
-            if link["term"] != name:
+        for link, location in zip(links, keys):
+            if location[0] != term_id:
                 continue
             s, n, t = (link[field] for field in ("source_sentence", "occurrence", "target_sentence"))
-            location = name, s, n
             used.add(location)
             span = quote_span(translations[t - 1], link["quote"]) if 1 <= t <= len(translations) else None
             covered = [(t, hit.start()) for hit in found.get(t, []) if span and
@@ -89,7 +111,7 @@ def audit_terms(block, text, terms, links):
             if valid:
                 accepted[s, n] = link
             else:
-                issues.append({"code": "term_link_invalid", "term": name, "link": link})
+                issues.append({"code": "term_link_invalid", "term": name, "term_id": term_id, "link": link})
 
         used_targets = set()
         for target, linked in claimed.items():
@@ -98,7 +120,8 @@ def audit_terms(block, text, terms, links):
                 used_targets.add(target)
                 continue
             for s, n, _ in linked:
-                issues.append({"code": "term_link_merge", "term": name, "source_sentence": s, "occurrence": n})
+                issues.append({"code": "term_link_merge", "term": name, "term_id": term_id,
+                               "source_sentence": s, "occurrence": n})
                 accepted.pop((s, n), None)
         same_length = len(originals) == len(translations)
         for s, count in enumerate(counts, 1):
@@ -112,23 +135,24 @@ def audit_terms(block, text, terms, links):
                     if candidate:
                         used_targets.add(candidate)
                         t, status = s, "matched"
-                rows.append({"id": key, "term": name, "source_sentence": s,
+                rows.append({"id": key, "term": name, "term_id": term_id, "source_sentence": s,
                              "occurrence": n, "source_count": count, "source_text": originals[s - 1],
+                             "source_match": source_hits[s - 1][n - 1].group(),
                              "target_sentence": t, "target_count": len(found[t]) if t else None,
                              "target_text": translations[t - 1] if t else None,
                              "status": status, "evidence": evidence})
                 if status == "pending":
                     issues.append({"code": "term_missing" if same_length else "term_alignment",
-                                   "term": name, "source_sentence": s, "occurrence": n,
+                                   "term": name, "term_id": term_id, "source_sentence": s, "occurrence": n,
                                    "source_text": originals[s - 1],
                                    "candidate_target": translations[s - 1] if same_length else None,
                                    "candidate_count": len(found[s]) if same_length else None})
         for t, hits in found.items():
             extra = sum((t, hit.start()) not in used_targets for hit in hits)
             if extra:
-                issues.append({"code": "term_extra", "term": name, "target_sentence": t,
+                issues.append({"code": "term_extra", "term": name, "term_id": term_id, "target_sentence": t,
                                "target_text": translations[t - 1], "extra": extra})
-    for link in links:
-        if (link["term"], link["source_sentence"], link["occurrence"]) not in used:
+    for link, location in zip(links, keys):
+        if location not in used:
             issues.append({"code": "term_link_unused", "link": link})
     return rows, issues

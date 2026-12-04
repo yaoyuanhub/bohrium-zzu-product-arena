@@ -1,0 +1,25 @@
+[
+  {
+    "id": "l0001",
+    "text": "合成遥测试验的时序",
+    "glossary_ids": [],
+    "translation_note": "标题"
+  },
+  {
+    "id": "l0003",
+    "text": "参考通道在 10 ms 时稳定，试验通道则在 12 ms 时稳定 [3]。漂移可能仅在频率高于 2 kHz 时出现。",
+    "glossary_ids": [
+      "reference-channel",
+      "trial-channel"
+    ],
+    "translation_note": "分别绑定两组稳定时间，保留漂移的可能性及频率条件。"
+  },
+  {
+    "id": "l0005",
+    "text": "估计器使用 $t=t_2-t_1$（公式 1）。参见 https://example.org/log(a)?mode=A#p2 和 DOI 10.1234/Trial(2)。",
+    "glossary_ids": [
+      "estimator"
+    ],
+    "translation_note": "保留关系式与链接。"
+  }
+]

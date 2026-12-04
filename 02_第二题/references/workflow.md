@@ -1,51 +1,54 @@
 # 操作与记录格式
 
-## 原件和定位
+## 冻结原件
 
-Python 3.8+ 支持 TXT/Markdown 与主工作流。read_source.py 的 --first 和 --last 是包含端点的物理页号或文本行号，--layout 为 PDF 提取布局。PDF 优先调用 PATH 中的 pdftotext。命令失败时可用已安装的 PyMuPDF。抽取记录的 PDF 行号是提取行号。印刷页标、栏号、图表位置应从实际页面人工补入 anchor。Markdown 抽取保留原文标记和行号，标题与紧接正文或表格同组时，在冻结前按任务需要拆成有独立锚点的块。
+read_source.py 支持 UTF-8 TXT/Markdown 与 PDF。--first、--last 是包含两端的物理页或文本行号。--layout 提取 PDF 布局。PDF 优先调用 pdftotext，失败可用 PyMuPDF。脚本输出待核定的 JSON 草稿。对照原页核对首末页、跨页跨栏、表格、脚注和公式，按任务拆出独立单元。OCR 缺失时仍可从清晰原图核定，无法读出的单元保留原位及 source_issue。
 
-将清单保存为 JSON 对象。blocks 是阅读顺序，每项至少含 id、source、anchor。pages 是已知的严格递增物理页号数组。跨页段在 anchor 分别写两段位置。在清单冻结前比对页面首尾，保持原样文字和必要标记，避免凭自动断行判断新段。protected 是必须逐字重现的原文字符串，按实际出现次数核验。
+正式的 source_segments.jsonl 每行含 segment_id、逐字 source、source_location，另可给 protected、source_issue。例：
 
-按清单里的物理页打开首末页及疑难页。文本排版异常时可用第二种抽取方式交叉比较。扫描页或图片内公式、表格使用已声明的渲染与 OCR 工具，并肉眼核回任务所需内容；OCR 缺失时可从清晰的原图整理。无法取得原页或无法辨认时，在具体块的 source_issue 写原因，空 source 使用 unreadable；仅在能读回时才清除缺口。warnings 列真实影响完整性的全局缺口，普通提取提示留在 extraction_notes。错误标签不改变论文事实。
+```json
+{"segment_id":"p2-body-3","source":"The detector was\ncalibrated before testing.","source_location":{"anchor":"物理页 2 左栏末行至页 3 首行","section":"Methods","role":"body","page_start":2,"page_end":3,"pages":[2,3],"printed_labels":["iv","v"],"page_anchors":[{"page":2,"column":"left","anchor":"末行"},{"page":3,"anchor":"首行"}],"sentence_start":1,"sentence_end":1}}
+```
 
-## 词表与译段
+anchor 为可读定位，section 为真实章节或空串，role 取 title、abstract、heading、body、list、caption、figure_caption、table_caption、table_header、table、table_row、formula、equation、footnote、bibliography、reference、page_number。已知端点而省略 pages 时，逐页覆盖采用端点之间的每页；非连续页必须给实际 pages。句子端点以 1 起算；印刷页标与物理页分别记。freeze 或 start --inventory 也可接收旧 JSON 草稿，可为各块补核过的 source_location。--exclusions NOTES 读 JSON 数组，每项给被排除文字的原样 source、source_location 和 reason。排除记录进入改动和 QA。正文与范围内的书目、页码和重复科学陈述各自保留稳定 ID。
 
-术语表是 JSON 数组，每项有 source、target。aliases 是允许的目标变体；ids 限定生效段；case_sensitive 同时作用于源词和目标词；bind_quantity 标记需要核对量值归属的组名。显式译名改动用 glossary TERMS --reason REASON。核验按句和出现次数保留证据，拉丁词有边界，长重叠变体先匹配且不重复计数。
+## 词表和译段
 
-批次为 JSON 数组。每项有 id、text，可带 status、note、term_links、review_notes。translated 是默认值。partial 同时带上已有译文和具体缺口。unreadable 的 text 为空并说明原因。retained 原样照录并解释任务为何要求保留。若任务给已有译稿，可先通过 apply 接纳原稿，再逐段修订。改动已接纳段应使用 apply BATCH --reason REASON；同一批次重放不增加修订。原文与锚点若随译段传入，必须与清单严格吻合。
+glossary.tsv 的固定前五列为 term_id、source_term、target_term、source_segment_id、note。附加列 source_aliases、retired_target_terms、aliases、ids 为多值，以竖线分隔，值内不能有竖线。aliases 为允许译名，ids 限定段落作用域，case_sensitive、bind_quantity 为 true、false 或空。用 source_segment_id 指向实际出现词或别名的段。可以导入等价 JSON 数组，source/target 为长字段名的简写。用 glossary TERMS --reason REASON 变更词表，已有概念保留 term_id，旧首选译名自动加入废弃清单。回查使用源词及变体涉及的已译段。
 
-例如原句两次出现 reference channel，为保留流畅中文只写一次“参考通道”，可给两个源词各写一条记录，term 为 reference channel，source_sentence 为 1、occurrence 分别为 1 和 2，target_sentence 为实际译句序号，kind 为 merge，quote 为该译句内唯一且覆盖同一译名的片段，reason 解释合并后两个动作仍明确指向同一个通道。ellipsis 用可回指的唯一吻合片段并写明先行词。reorder 逐次标出移动后译句的唯一译名片段。断句与序号以 audit.json 和脚本的 term_review.sentences 为准。人工核对标点变形、缩写、调序及省略后再提供这些记录。
+apply 的 JSON 数组项含 id、text、glossary_ids、translation_note。translated 为默认值。partial 保留已有译文并写明缺口。unreadable 留空并写理由。preserved 逐字复制并写照录依据，兼容输入 retained。冻结时预建 untranslated。跨段指代的 antecedent 为另一原文段 ID。用 apply BATCH --reason REASON 修改已有译段，重放同一批次保持内容和修订历史一致。
 
-对 quantity_alignment 和 semantic_signal 复核绑定及语义；机械提示与原件语义相容时，可写 review_notes 数组，每条给 code、能唯一定位的 source_quote 和 target_quote、说明证据的 reason。存在并列组或多值时指明每值所属列与组。先修正确实改变语义、数值或术语的译段。数值比较保留精度、范围、指数与单位，词表不足、非中英语种、复杂表格、跨句比较和公式图像仍需原件对照。属于 URL 或 DOI 的句末标点或特殊尾缀应列入 protected。
+term_links 支持经原文核对的合并、省略和调序。每项字段为 term（术语 ID、精确原词或别名）、source_sentence、occurrence、target_sentence、kind、quote、reason。序号从 1 起算。kind 为 merge、ellipsis、reorder。quote 为译句中唯一的确切片段，merge 和 reorder 必须覆盖允许译名。merge 时为共享目标的每次出现分别写证据。ellipsis 写可回指的唯一片段和先行词。断句、逐次匹配与原译句证据位于 qa_report.json 的 term_occurrences。
 
-## 续译和结果契约
+review_notes 可解释 quantity_alignment 或 semantic_signal 的有据语义及排版例外。每条须给 code、分别可唯一定位的 source_quote、target_quote 和 reason。在译注里保存对照组、量值、条件、指代和例外的判断依据。链接缺失、组间量值互换、术语 ID 失配和旧译残留应回原件纠正。属于链接的特殊末尾字符放入 protected。复杂数学、跨句关系及非中英词法结合原件查验。
 
-所有 workflow.py 命令重复传入 --work 与 --output，使用独立的工作状态与输出目录。一份输出对应一份 checkpoint。start 冻结 case、清单和词表。next 优先未处理段，其次部分译段和待修段。已标 unreadable 的段在单独字段可查。apply 完整校验整批再写 checkpoint。写者锁在 WORK/.writer.lock，残留锁先检查记录的进程和工作归属再清理。异常后使用 refresh 从 checkpoint 重建 alignment.jsonl、audit.json、bilingual.md 与 contract-check.json。
+## 恢复、预算和交付
 
-默认字段为 case_id、status、sections、sources、uncertainties、change_records；常见段字段为 id、locator、original、translation、pages，实际有物理页时才产生 pages。默认状态 partial 与 complete。若实际契约不同，传 --adapter MAP；按实际必填字段和示例值填写适配。以下是嵌套映射的形状，字段名和值只作示范。
+同一案例重复使用同一 --work、--output。start 可在未冻结时保存部分结果，freeze 接收核定清单。用 checkpoint.json 恢复；refresh 重建 source_segments.jsonl、translation.jsonl、glossary.tsv、bilingual.md、qa_report.json、budget.json、contract-check.json。遗留 .writer.lock 只在确认记录的拥有进程退出后清除。QA 全局以原文清单为分母，每个跨页段全局计一次，在各涉及页分别统计。报告按角色另行统计，并记录三份输入的 UTF-8 字节 SHA-256。独立入口为：
+
+```sh
+python scripts/review.py INVENTORY TRANSLATIONS --glossary TERMS --out QA --strict
+```
+
+独立核验可读 JSON 或 JSONL，指纹按实际输入文件计算。--strict 遇未解决错误返回 1，输入失败返回 2。疑似整段照抄为警告，未处理时阻止工作流标为完成。
+
+全局 --request-count N 放在子命令前，填写可从框架取得的累计请求数，含重试。未知写入 unavailable，last_observed 表示上一次实测。--word-budget 从英语词与东亚文字长度估计批次；超过上限的单段保留 ID，单给一段并提示。budget.json 用单调时钟测量。本轮到 600 秒或 48 请求优先补齐要求，到 820 秒或 64 请求起停止返回新译批，定量核对、渲染、落盘仍可运行。
+
+默认结构为 case_id、status、sections、sources、uncertainties、change_records。段字段为 id、locator、original、translation，已知页时加 pages。按实际合同传 --adapter MAP。例如：
 
 ```json
 {
-  "paths": {
-    "case_id": ["meta", "case"],
-    "status": ["meta", "state"],
-    "segments": ["content", "translations"],
-    "sources": ["meta", "evidence"],
-    "uncertainties": ["meta", "limits"],
-    "changes": ["meta", "changes"]
-  },
-  "section_fields": {"label": "id", "at": "anchor", "from": "source", "to": "translation"},
-  "states": {"partial": "in_progress", "complete": "verified"},
-  "base": {"meta": {"language": "zh-CN"}}
+  "paths":{"case_id":["meta","case"],"status":["meta","state"],"segments":["items"],"uncertainties":["limits"]},
+  "section_fields":{"segment_id":"segment_id","source":"source","target":"target","source_location":"source_location","glossary_ids":"glossary_ids","translation_note":"translation_note"},
+  "states":{"partial":"draft","complete":"done","unreadable":"unknown","failed":"error"},
+  "base":{"language":"zh-CN"}
 }
 ```
 
-自定义 paths 需包含 case_id、status、segments，可按真实契约略去可选概念；路径成员是对象键，彼此不能重叠。base 填入实物名称及有来源的任务专有字段，保留原类型。支持的段记录包括 id、anchor、source、translation、pages、status、note、source_issue、term_links、review_notes。--sources 与 --uncertainties 接收数组，形状按案例需要填，正式交付前核对真实来源和待查原因。部分结果的 segments 包含有文本的译段，未译块仍可在 alignment.jsonl 及相应不确定项查看。始终保持实际 case_id 的值和类型。
+paths 是互不重叠的对象键数组，须映射 case_id、status、segments。其他按实际题面填写。--sources 和 --uncertainties 接收 JSON 数组。--failure-reason 可在 finish 指明观察到的失败，并使用实际允许且已映射的状态。--publish-artifacts 可在 refresh 或 finish 选择 source_segments.jsonl、translation.jsonl、glossary.tsv、bilingual.md、qa_report.json。仅在契约允许时导出，并在 base 里的真实字段引用相对文件名；要求的主正文字段继续放入实际译文。
 
-支持 output_contract 直接给出 JSON Schema 或通过 schema 字段提供。安装了 jsonschema 与 referencing 时按声明的 JSON Schema 方言执行完整校验；缺少这些库时按标准库子集检查类型、必填、属性、数组项、枚举、长度、范围和常用格式约束。子集外的约束写进 manual_checks，应切换到已有的完整验证器完成核验。若遇到引用，装载环境提供的相应 schema 后核对；程序只使用本地及文档内引用。文字或字段说明式合同需逐字段手查，确认后由 finish --confirmed 交付。结构未通过时在 WORK/result.candidate.json 看候选，OUTPUT/result.json 保留已通过的版本。candidate_written、partial_fallback_written 和 result_available 可判明上一步产出的状态。若完整状态因契约失败，流程尝试发布符合契约的真实部分结果。
+标准库校验常见 JSON Schema 约束；未覆盖项记录在 manual_checks，当环境提供完整验证器时按原模式核验。文字式契约手工确认。无有效候选时看 WORK/result.candidate.json 和 WORK/contract-check.json，保留最后有效结果。完成态无效时先尝试符合契约的部分候选。finish 的 0 为完成，1 为有缺口，2 为输入或读写失败。
 
-独立核验运行 python scripts/review.py INVENTORY TRANSLATIONS --glossary TERMS --out DIR。工作流 finish 的退出码为 0（完成且确认）、1（仍有缺口或尚未确认）、2（输入或读写错误）。用确认选项之前核验译文和范围，并读回真实契约、文件名和附件。审计报告用于找回待查处，最终科学判断依赖原件。
+## 依赖
 
-## 依赖与示例来源
-
-核心 Python 仅使用标准库。可选程序及库为已有的 pdftotext、PyMuPDF、jsonschema 与 referencing。渲染、OCR 与可编辑 Office 工件使用任务环境中现有工具并进行检查。脚本与示例为本版原创，示例数据为合成材料，未包含第三方论文、代码或正式案例。
+核心为 Python 3.8+ 标准库。完整模式校验可使用已有 jsonschema。PDF 用 pdftotext 或 PyMuPDF。OCR、渲染与 Office 按实际环境选择可用工具。随包数据和脚本为原创，示例为合成遥测材料。

@@ -1,7 +1,7 @@
 # 阅读03｜文献翻译 · v1.0.0
 
-paper-translation 帮助 Agent 将科研论文全文或指定页段译成可回查的双语对照。每段关联实际原文和位置。批次可续译、返修并重跑术语核验。审计会定位已知的保护项、术语、数值单位、组别归属、引文、公式和链接差异。
+paper-translation 帮助 Agent 将论文全文或指定页段译成可回查的双语对照。JSONL 原文与译文台账共用冻结段号及结构化定位。TSV 词表锁定术语 ID、缩写和废弃译名。分批支持续译和返修，核验报告提供逐页逐角色覆盖及字节指纹。
 
-从 [SKILL.md](SKILL.md) 开始，按[离线示例](examples/README.md)用 Python 3.8+ 运行标准库工作流。实际翻译由 Agent 根据原文和任务要求完成。PDF 文本层需要 pdftotext 或已安装的 PyMuPDF，扫描页、复杂表格和图片公式需对照原页。输出格式以实际案例契约为准。
+从 [SKILL.md](SKILL.md) 开始，按[离线示例](examples/README.md)用 Python 3.8+ 运行。PDF 文字层需要 pdftotext 或已安装的 PyMuPDF。扫描页、复杂表格和图像公式需对照原页。交付按实际输出契约。
 
-郑州大学分站赛第一期第 2 题，文献阅读赛道。[官方题面](https://play.bohrium.com/challenge/product-arena-01-5a9928c1/guide)
+郑州大学分站赛第一期第 2 题。[官方题面](https://play.bohrium.com/challenge/product-arena-01-5a9928c1/guide)
