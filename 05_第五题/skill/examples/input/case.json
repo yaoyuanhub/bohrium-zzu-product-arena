@@ -1,0 +1,65 @@
+{
+  "case_id": "demo-paper-pair",
+  "questions": [
+    "Method A 在哪种条件下得到什么准确率？",
+    "Baseline B 在哪种条件下得到什么准确率？",
+    "两篇论文中的 Sample X 能否视为同一个样本？",
+    "两篇是否提供同一测试划分下的直接对照？",
+    "Sample X 的准确率邻居能否由别名唯一定位？"
+  ],
+  "output_contract": {
+    "type": "object",
+    "properties": {
+      "case_id": {
+        "type": "string",
+        "const": "demo-paper-pair"
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "success",
+          "partial"
+        ]
+      },
+      "sources": {
+        "type": "object"
+      },
+      "graph": {
+        "type": "object",
+        "required": [
+          "nodes",
+          "edges"
+        ]
+      },
+      "queries": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "executed",
+            "status",
+            "subgraph",
+            "answer"
+          ]
+        }
+      },
+      "uncertainty": {
+        "type": "array"
+      },
+      "change_records": {
+        "type": "array"
+      }
+    },
+    "required": [
+      "case_id",
+      "status",
+      "sources",
+      "graph",
+      "queries",
+      "uncertainty",
+      "change_records"
+    ],
+    "additionalProperties": false
+  }
+}

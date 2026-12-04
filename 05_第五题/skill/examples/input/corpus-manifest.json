@@ -1,0 +1,24 @@
+{
+  "sources": [
+    {
+      "source_id": "P",
+      "role": "primary",
+      "file": "primary-material.json",
+      "doi": "10.0000/teaching.p",
+      "title": "Fictional A study",
+      "authors": [
+        "Fictional Demonstration Group"
+      ]
+    },
+    {
+      "source_id": "S",
+      "role": "secondary",
+      "file": "secondary-material.json",
+      "doi": "10.0000/teaching.s",
+      "title": "Fictional B study",
+      "authors": [
+        "Fictional Demonstration Group"
+      ]
+    }
+  ]
+}

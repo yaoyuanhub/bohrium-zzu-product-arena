@@ -1,0 +1,547 @@
+{
+  "case_id": "demo-paper-pair",
+  "status": "success",
+  "nodes": [
+    {
+      "id": "P-a",
+      "label": "Method A",
+      "kind": "method",
+      "scope": "concept",
+      "evidence": [
+        [
+          "P",
+          "p-test",
+          "Method A"
+        ]
+      ]
+    },
+    {
+      "id": "P-b",
+      "label": "Baseline B",
+      "kind": "method",
+      "scope": "concept",
+      "evidence": [
+        [
+          "P",
+          "p-base",
+          "Baseline B"
+        ]
+      ]
+    },
+    {
+      "id": "P-metric",
+      "label": "accuracy",
+      "kind": "metric",
+      "scope": "concept",
+      "evidence": [
+        [
+          "P",
+          "p-test",
+          "accuracy"
+        ]
+      ]
+    },
+    {
+      "id": "P-sample",
+      "label": "Sample X",
+      "kind": "sample",
+      "scope": "instance",
+      "evidence": [
+        [
+          "P",
+          "p-test",
+          "Sample X"
+        ]
+      ]
+    },
+    {
+      "id": "P-a-value",
+      "label": "0.81",
+      "kind": "quantity",
+      "scope": "instance",
+      "evidence": [
+        [
+          "P",
+          "p-test",
+          "0.81"
+        ]
+      ]
+    },
+    {
+      "id": "P-b-value",
+      "label": "0.73",
+      "kind": "quantity",
+      "scope": "instance",
+      "evidence": [
+        [
+          "P",
+          "p-base",
+          "0.73"
+        ]
+      ]
+    },
+    {
+      "id": "S-a",
+      "label": "Method A",
+      "kind": "method",
+      "scope": "concept",
+      "evidence": [
+        [
+          "S",
+          "p-test",
+          "Method A"
+        ]
+      ]
+    },
+    {
+      "id": "S-b",
+      "label": "Baseline B",
+      "kind": "method",
+      "scope": "concept",
+      "evidence": [
+        [
+          "S",
+          "p-limit",
+          "Baseline B"
+        ]
+      ]
+    },
+    {
+      "id": "S-metric",
+      "label": "accuracy",
+      "kind": "metric",
+      "scope": "concept",
+      "evidence": [
+        [
+          "S",
+          "p-test",
+          "accuracy"
+        ]
+      ]
+    },
+    {
+      "id": "S-sample",
+      "label": "Sample X",
+      "kind": "sample",
+      "scope": "instance",
+      "evidence": [
+        [
+          "S",
+          "p-test",
+          "Sample X"
+        ]
+      ]
+    },
+    {
+      "id": "S-a-value",
+      "label": "0.65",
+      "kind": "quantity",
+      "scope": "instance",
+      "evidence": [
+        [
+          "S",
+          "p-test",
+          "0.65"
+        ]
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "P-a-m",
+      "from": "P-a",
+      "to": "P-metric",
+      "relation": "measures",
+      "voice": "own",
+      "polarity": "affirmed",
+      "qualifiers": {},
+      "evidence": [
+        [
+          "P",
+          "p-test",
+          "Method A reported accuracy of 0.81 on the held-out 40 images in Sample X."
+        ]
+      ]
+    },
+    {
+      "id": "P-b-m",
+      "from": "P-b",
+      "to": "P-metric",
+      "relation": "measures",
+      "voice": "own",
+      "polarity": "affirmed",
+      "qualifiers": {},
+      "evidence": [
+        [
+          "P",
+          "p-base",
+          "Baseline B reported accuracy of 0.73 on the held-out 40 images in Sample X."
+        ]
+      ]
+    },
+    {
+      "id": "P-m-a",
+      "from": "P-metric",
+      "to": "P-a-value",
+      "relation": "has_value",
+      "voice": "own",
+      "polarity": "affirmed",
+      "qualifiers": {
+        "split": "held-out 40 images",
+        "value": "0.81"
+      },
+      "evidence": [
+        [
+          "P",
+          "p-test",
+          "Method A reported accuracy of 0.81 on the held-out 40 images in Sample X."
+        ]
+      ]
+    },
+    {
+      "id": "P-m-b",
+      "from": "P-metric",
+      "to": "P-b-value",
+      "relation": "has_value",
+      "voice": "own",
+      "polarity": "affirmed",
+      "qualifiers": {
+        "split": "held-out 40 images",
+        "value": "0.73"
+      },
+      "evidence": [
+        [
+          "P",
+          "p-base",
+          "Baseline B reported accuracy of 0.73 on the held-out 40 images in Sample X."
+        ]
+      ]
+    },
+    {
+      "id": "P-a-result",
+      "from": "P-a",
+      "to": "P-a-value",
+      "relation": "reports",
+      "voice": "own",
+      "polarity": "affirmed",
+      "qualifiers": {
+        "split": "held-out 40 images",
+        "value": "0.81"
+      },
+      "evidence": [
+        [
+          "P",
+          "p-test",
+          "Method A reported accuracy of 0.81 on the held-out 40 images in Sample X."
+        ]
+      ]
+    },
+    {
+      "id": "P-b-result",
+      "from": "P-b",
+      "to": "P-b-value",
+      "relation": "reports",
+      "voice": "own",
+      "polarity": "affirmed",
+      "qualifiers": {
+        "split": "held-out 40 images",
+        "value": "0.73"
+      },
+      "evidence": [
+        [
+          "P",
+          "p-base",
+          "Baseline B reported accuracy of 0.73 on the held-out 40 images in Sample X."
+        ]
+      ]
+    },
+    {
+      "id": "P-sample-link",
+      "from": "P-a",
+      "to": "P-sample",
+      "relation": "evaluated_on",
+      "voice": "own",
+      "polarity": "affirmed",
+      "qualifiers": {},
+      "evidence": [
+        [
+          "P",
+          "p-test",
+          "Method A reported accuracy of 0.81 on the held-out 40 images in Sample X."
+        ]
+      ]
+    },
+    {
+      "id": "S-a-result",
+      "from": "S-a",
+      "to": "S-a-value",
+      "relation": "reports",
+      "voice": "own",
+      "polarity": "affirmed",
+      "qualifiers": {
+        "split": "60 independently collected images",
+        "value": "0.65"
+      },
+      "evidence": [
+        [
+          "S",
+          "p-test",
+          "Method A reported accuracy of 0.65 on 60 independently collected images in Sample X."
+        ]
+      ]
+    },
+    {
+      "id": "S-sample-link",
+      "from": "S-a",
+      "to": "S-sample",
+      "relation": "evaluated_on",
+      "voice": "own",
+      "polarity": "affirmed",
+      "qualifiers": {},
+      "evidence": [
+        [
+          "S",
+          "p-test",
+          "Method A reported accuracy of 0.65 on 60 independently collected images in Sample X."
+        ]
+      ]
+    },
+    {
+      "id": "S-negative",
+      "from": "S-a",
+      "to": "S-b",
+      "relation": "compared_with",
+      "voice": "own",
+      "polarity": "negated",
+      "qualifiers": {
+        "split": "60 images"
+      },
+      "evidence": [
+        [
+          "S",
+          "p-limit",
+          "The authors did not directly compare Method A with Baseline B on the 60 images."
+        ]
+      ]
+    }
+  ],
+  "alignments": [
+    {
+      "left": "P-a",
+      "right": "S-a",
+      "decision": "merge",
+      "reason": "两篇使用相同的教学方法概念；实验读数独立。",
+      "evidence": [
+        [
+          "P",
+          "p-test",
+          "Method A reported accuracy of 0.81 on the held-out 40 images in Sample X."
+        ],
+        [
+          "S",
+          "p-test",
+          "Method A reported accuracy of 0.65 on 60 independently collected images in Sample X."
+        ]
+      ]
+    },
+    {
+      "left": "P-metric",
+      "right": "S-metric",
+      "decision": "merge",
+      "reason": "两篇报告准确率概念，划分保留在实验边。",
+      "evidence": [
+        [
+          "P",
+          "p-test",
+          "Method A reported accuracy of 0.81 on the held-out 40 images in Sample X."
+        ],
+        [
+          "S",
+          "p-test",
+          "Method A reported accuracy of 0.65 on 60 independently collected images in Sample X."
+        ]
+      ]
+    },
+    {
+      "left": "P-sample",
+      "right": "S-sample",
+      "decision": "distinct",
+      "reason": "40 张留出图与 60 张独立采集图来自不同样本。",
+      "evidence": [
+        [
+          "P",
+          "p-test",
+          "Method A reported accuracy of 0.81 on the held-out 40 images in Sample X."
+        ],
+        [
+          "S",
+          "p-test",
+          "Method A reported accuracy of 0.65 on 60 independently collected images in Sample X."
+        ]
+      ]
+    }
+  ],
+  "conflicts": [
+    {
+      "id": "sample-conditions",
+      "kind": "condition_difference",
+      "status": "resolved_by_source_scope",
+      "detail": "保留两篇准确率及各自采集条件。",
+      "node_ids": [
+        "P-sample",
+        "S-sample"
+      ],
+      "edge_ids": [
+        "P-a-result",
+        "S-a-result"
+      ],
+      "evidence": [
+        [
+          "P",
+          "p-test",
+          "Method A reported accuracy of 0.81 on the held-out 40 images in Sample X."
+        ],
+        [
+          "S",
+          "p-test",
+          "Method A reported accuracy of 0.65 on 60 independently collected images in Sample X."
+        ]
+      ]
+    }
+  ],
+  "issues": [
+    {
+      "category": "not_reported",
+      "detail": "第二篇明确未直接对照 Baseline B；跨篇的两个数据范围不同。",
+      "next_step": "针对同一划分读取另有记录的对照实验。",
+      "evidence": [
+        [
+          "S",
+          "p-limit",
+          "The authors did not directly compare Method A with Baseline B on the 60 images."
+        ]
+      ]
+    }
+  ],
+  "changes": [
+    {
+      "action": "keep_distinct",
+      "details": "分别保留两份 Sample X。",
+      "target_ids": [
+        "P-sample",
+        "S-sample"
+      ]
+    }
+  ],
+  "queries": [
+    {
+      "id": "q-a",
+      "question": "Method A 在哪种条件下得到什么准确率？",
+      "mode": "path2",
+      "from": "P-a",
+      "source_id": "P",
+      "relations": [
+        "measures",
+        "has_value"
+      ]
+    },
+    {
+      "id": "q-b",
+      "question": "Baseline B 在哪种条件下得到什么准确率？",
+      "mode": "path2",
+      "from": "P-b",
+      "source_id": "P",
+      "relations": [
+        "measures",
+        "has_value"
+      ]
+    },
+    {
+      "id": "q-id",
+      "question": "两篇论文中的 Sample X 能否视为同一个样本？",
+      "mode": "alignment",
+      "node": "P-sample",
+      "decision": "distinct"
+    },
+    {
+      "id": "q-compare",
+      "question": "两篇是否提供同一测试划分下的直接对照？",
+      "mode": "compare",
+      "sources": [
+        "P",
+        "S"
+      ],
+      "filter": {
+        "relation": "compared_with",
+        "polarity": "affirmed"
+      }
+    },
+    {
+      "id": "q-alias",
+      "question": "Sample X 的准确率邻居能否由别名唯一定位？",
+      "mode": "neighbors",
+      "node": "Sample X",
+      "direction": "both"
+    }
+  ],
+  "responses": [
+    {
+      "question": "Method A 在哪种条件下得到什么准确率？",
+      "query_ids": [
+        "q-a"
+      ],
+      "answer": "P/p-test 报告 Method A 在 40 张留出图片上取得 0.81 的准确率。"
+    },
+    {
+      "question": "Baseline B 在哪种条件下得到什么准确率？",
+      "query_ids": [
+        "q-b"
+      ],
+      "answer": "P/p-base 报告 Baseline B 在 40 张留出图片上取得 0.73 的准确率。"
+    },
+    {
+      "question": "两篇论文中的 Sample X 能否视为同一个样本？",
+      "query_ids": [
+        "q-id"
+      ],
+      "answer": "P/p-test 与 S/p-test 的 Sample X 指不同实例，分别对应 40 张留出图片与 60 张独立采集图片。"
+    },
+    {
+      "question": "两篇是否提供同一测试划分下的直接对照？",
+      "query_ids": [
+        "q-compare"
+      ],
+      "answer": "肯定直报对照查询为空。S/p-limit 明确未在 60 张图片上对照 Baseline B，当前材料无法支持跨篇同划分比较。"
+    },
+    {
+      "question": "Sample X 的准确率邻居能否由别名唯一定位？",
+      "query_ids": [
+        "q-alias"
+      ],
+      "answer": "Sample X 有 P-sample 与 S-sample 两个候选。请用来源或局部 ID 复查。"
+    }
+  ],
+  "result_layout": {
+    "case_id": "demo-paper-pair",
+    "status": "success",
+    "sources": {
+      "$artifact": "graph.json",
+      "pointer": "/sources"
+    },
+    "graph": {
+      "$artifact": "graph.json"
+    },
+    "queries": {
+      "$artifact": "query-results.json",
+      "pointer": "/queries"
+    },
+    "uncertainty": {
+      "$artifact": "graph.json",
+      "pointer": "/issues"
+    },
+    "change_records": {
+      "$artifact": "graph.json",
+      "pointer": "/changes"
+    }
+  }
+}

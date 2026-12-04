@@ -1,0 +1,19 @@
+{
+  "source_id": "S",
+  "title": "Fictional B study",
+  "doi": "10.0000/teaching.s",
+  "authors": [
+    "Fictional Demonstration Group"
+  ],
+  "notice": "Synthetic teaching material. No real study.",
+  "paragraphs": [
+    {
+      "paragraph_id": "p-test",
+      "text": "Method A reported accuracy of 0.65 on 60 independently collected images in Sample X."
+    },
+    {
+      "paragraph_id": "p-limit",
+      "text": "The authors did not directly compare Method A with Baseline B on the 60 images."
+    }
+  ]
+}
