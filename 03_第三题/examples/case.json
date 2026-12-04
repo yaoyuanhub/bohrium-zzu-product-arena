@@ -1,0 +1,5 @@
+{
+  "case_id": "demo-meter",
+  "materials": ["paper.md"],
+  "output_contract": {"case_id":"string","paper_card":"object","section_notes":"array","sources":"array","uncertainty":"array","status":"string","changes":"array"}
+}

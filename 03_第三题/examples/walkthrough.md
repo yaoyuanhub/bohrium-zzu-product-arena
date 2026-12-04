@@ -1,11 +1,9 @@
-# 一次最小调用
+# 自拟仪表示例
 
-以下演示使用自拟材料。从 Skill 根目录运行，Python 3.8+，无需安装依赖。
+从 Skill 根目录运行 `python3 examples/run_demo.py`。可加一个空目录路径，默认使用系统临时目录。示例通过实际 CLI 发布解析前的部分结果、索引原件、检索和续读、从底稿发布阶段成果，再经复核生成完成结果。
 
-```sh
-python scripts/source_index.py build run/index.json examples/paper.md
-python scripts/source_index.py find run/index.json "中位数"
-python scripts/note_audit.py ledger run/index.json examples/ledger.json run/audit.json --markdown run/notes.md --views run/views.json
-```
+- 输入为 [读者任务](task.md)、[原件](paper.md) 和 [案例契约](case.json)。
+- [示例底稿](ledger.json) 绑定三个原文短引。脚本给副本补上索引指纹和本例实际回读说明。
+- 脚本最后打印输出目录。示意结果为两组中位数 12 lx 与 8 lx，各读取三次，仪表未校准。使用关键词 `median` 可找到同一主张以及第 9 行原文。
 
-将 paper.md 换成自己的论文，Agent 就需要从实际原文建立新 ledger。上例预期形成两项带出处的笔记；第二项关联原文第 9 行，并可从“median”返回。audit.json 应记录 3 条通过匹配的短引。论文卡记录两种环境下的中位数，待核项记录离散性，便于下次索取原始读数。此为示例输出，不是组织方案例。对受案例契约约束的运行，另按 SKILL.md 生成并检查 result.json。
+更换材料时先运行 `notes_flow.py init`，再重新编写本次底稿。用 [运行与契约](../references/runtime.md) 处理特定字段、附件与恢复。

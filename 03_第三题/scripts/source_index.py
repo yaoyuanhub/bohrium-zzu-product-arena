@@ -34,24 +34,31 @@ def write_json(path, obj):
 class ArticleText(HTMLParser):
     """Keep heading order, row and block boundaries in conventional article HTML."""
     ignored = {"nav", "script", "style", "footer", "noscript", "head", "aside"}
-    blocks = {"p", "div", "article", "li", "tr", "figcaption", "caption", "pre", "section", "blockquote"}
+    blocks = {"p", "div", "article", "li", "table", "figcaption", "caption", "pre", "section", "blockquote"}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.hidden = []
         self.parts = []
+        self.in_cell = False
 
     def handle_starttag(self, tag, attrs):
         if tag in self.ignored:
             self.hidden.append(tag)
         if self.hidden:
             return
-        if re.fullmatch("h[1-6]", tag):
+        if tag == "tr":
+            self.in_cell = False
+            self.parts.append("\n")
+        elif tag in {"th", "td"}:
+            self.in_cell = True
+            self.parts.append(" | ")
+        elif self.in_cell and (tag in self.blocks or tag == "br"):
+            self.parts.append(" ")
+        elif re.fullmatch("h[1-6]", tag):
             self.parts.extend(["\n\n", "#" * int(tag[1]) + " "])
         elif tag in self.blocks:
             self.parts.append("\n\n")
-        elif tag in {"th", "td"}:
-            self.parts.append(" | ")
         elif tag == "br":
             self.parts.append("\n")
 
@@ -59,6 +66,10 @@ class ArticleText(HTMLParser):
         if self.hidden:
             if tag == self.hidden[-1]:
                 self.hidden.pop()
+        elif tag in {"th", "td", "tr"}:
+            self.in_cell = False
+        elif self.in_cell and tag in self.blocks:
+            self.parts.append(" ")
         elif tag in self.blocks or re.fullmatch("h[1-6]", tag):
             self.parts.append("\n\n")
 

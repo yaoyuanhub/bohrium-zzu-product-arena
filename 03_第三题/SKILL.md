@@ -1,58 +1,35 @@
 ---
 name: paper-trail-notes
-description: Use when an Agent must turn supplied research papers into section-aligned notes, comparable paper cards or searchable knowledge entries with verifiable source anchors and explicit limits.
+description: Turn supplied research papers and reader questions into section-aligned summaries, evidence-linked paper cards, searchable knowledge points, and structured answers. Use for 文献总结、结构化笔记、论文卡, and questions about original figures, tables, methods, and limitations.
 ---
 
-# 从论文原文到可复核笔记
+# 文献总结与结构化笔记
 
-交付一份能回答本次读者问题的论文笔记。让读者从一条发现翻回论文本身，看到作者在什么样本、假设和比较下得出了什么结论。工作语言服从案例，原文短引、符号、单位及原题录保留原语言。
+先读案例、交付契约和读者任务，编号记录所有问题。给读者可引用的直答、成立条件和原件定位，再按原文章节组织论文卡和知识点。使用任务要求的语种，保留原有变量名、数值、量纲与必要短引。
 
-## 第一次打开案例
+## 正常入口
 
-1. 读 `/input/case.json`、实际的 `task.md`、案例所指材料和可见的 `environment/resources.yaml`。按文件内容识别研究类型、论文与补充材料的关系。把用户要解决的问题、原样填写的 `case_id`、完整 `output_contract`（含嵌套字段与类型）、文件名和语言写入工作清单。先保存含已读事实、进度、范围与具体待办的阶段结果，再逐步替换。完整性状态始终依据实际读到的内容。
-2. 工程入口为当前 Skill 目录；Harbor 安装在 `/skills/weekly-skill`。在 `/app/work` 建立按案例独立的工作区，最终文件在 `/app/output`。文本、HTML 与审计仅需 Python 3.8+ 标准库。PDF 优先用 PATH 中的 Poppler `pdftotext`；若不可执行，使用环境已有的 PyMuPDF（fitz 1.19+），在 warnings 记录回退。两者均不可用时用资源表中可用的阅读器。保留原件，按实际阅读顺序将文件显式列入一次索引。
-
-```sh
-S=/skills/weekly-skill
-W=/app/work/reading
-O=/app/output
-mkdir -p "$W" "$O"
-python3 "$S/scripts/source_index.py" build "$W/index.json" /input/paper.pdf
-python3 "$S/scripts/source_index.py" find "$W/index.json" "Table 1" --limit 6
-```
-
-上述输入是路径示例，用本案例实际路径替换。先看文档级 warnings、块数和来源摘要。块号只在文件清单、内容和解析方式相同的索引内稳定。把索引与可分享的来源清单关联；在读者可见结果里同时写自然位置（文件、章节/页/表、短引），这样读者无需脚本也能核验。
-
-续跑时用 `source_index.py check-files INDEX FILE ...` 检查材料指纹与顺序。若 HTML、预印本或 PDF 同时出现，用图注主题、坐标轴和面板内容对照，分别记录各版本图号和物理页。同一数字编号可能对应不同实验。对有明确表头的竖线分隔表，可为关键数字填写 cells，机检行、列与交叉值。
-
-## 按作者的论证次序阅读
-
-- 先列正文及与问题有关的附录标题、父子关系和顺序。每节用一句话说明它解决了上节留下的什么问题，或给下一节提供了什么依据。无显式标题时按真实段落或物理页组织，注明为读者分段。不要把背景引文、综述中的他人发现、方法论文的演示写成作者的新实验。
-- 由问题反查证据。每项主要发现独立成条。在同一条里说明研究对象、分析集、比较对象、方向、单位及关键成立条件。样本总数、观测值个数、缺失单元格数、实际参与分析的分母必须逐一辨清。置信区间、p 值、估计方法仅在原文给出且有关时使用。跨段结论分别锚定方法前提和结果；表格保留行列标签及表号，图保留面板、轴和分组，公式保留符号定义。
-- 每条记录使用稳定 ID。章节视图按论证顺序叙述；卡片复用同一 ID，覆盖问题、数据、方法、主要发现、结论与限制；概念索引保留原词、中文名、缩写或确有依据的别称。别名相同而情境、方向或分母不同的结果分别记录。多篇论文按文献分开编号与引用，最后按定义、单位、分析集逐项比较。理论文用假设、推导和命题填相应项；综述区分纳入证据和作者综合结论。
-- 在工作区编制 `ledger.json`，字段及视觉锚点见 [字段与格式](references/format.md)。先写最能回答问题的带来源条目，再补上下游章节和限制。机器校验前逐项反问：去掉分组条件会不会翻转方向？引文是否只提到方法名称？表格数字是行总数还是列总数？推断有无强于原文？对冲突保留两处原始证据和可能的口径差异。
-
-## 回读、生成与交付
+令 `S=/skills/weekly-skill`、`W=/app/work/reading10`、`O=/app/output`、`C=/input/case.json`。以下命令也可用本地实际路径执行。
 
 ```sh
-python3 "$S/scripts/note_audit.py" ledger "$W/index.json" "$W/ledger.json" "$W/audit.json" --markdown "$O/notes.md" --views "$W/views.json"
-python3 "$S/scripts/note_audit.py" contract /input/case.json "$O/result.json" "$W/contract-audit.json"
+python3 "$S/scripts/notes_flow.py" init --case "$C" --work "$W" --out "$O"
+python3 "$S/scripts/notes_flow.py" index --case "$C" --work "$W"
+python3 "$S/scripts/notes_flow.py" outline --work "$W"
+python3 "$S/scripts/notes_flow.py" locate --work "$W" --query "Table 2"
+python3 "$S/scripts/notes_flow.py" read --work "$W" --section D1.S003 --max-chars 8000
 ```
 
-第一条命令从**实际工作底稿**生成带回链的笔记。第二条须在 Agent 按案例契约写出 result.json 后执行。给每个原始字段填入相应事实、来源或该契约允许的缺失值；严格结构的附加笔记放在侧文件。对自然语言要求、复杂 JSON Schema 和所有 review 条目逐项人工比对。卡片或结果若单独流转，也要能通过 sources 解析每个引证。对于可再用的 ID，可把实际 ledger 与 index 随产物保存到允许的输出位置。
+- 解析前运行 `init`。若契约允许，保存合法的部分结果。否则按 [运行与契约](references/runtime.md) 查看 `partial.json`，保留阶段诊断，再继续解析。
+- 按任务确认材料清单。遇到平台自定义字段，用 `index --material CASE_RELATIVE_PATH` 逐一补充实际原件。查看解析警告和章节树。收到 `next` 时以 `read --cursor` 续读，或打开 `reading.txt`。检索命中后前后回读，核对定义、表头、组别和例外。
+- PDF 优先读对应物理页上的完整表或目标图区。用 `visual --document D1 --page 6` 渲染，按需添加 `--ocr eng`。回看原件校对 OCR、印刷页码、变量、负号、单位和表注。版面或取值不可判定时标记范围与接管位置。
 
-views.json 已将论文卡、章节条目、去重的来源和不确定项编排为字段。用短脚本复用与契约相符的字段，补上原始 case_id、运行状态、实际变更及案例专属回答。把时间留给回读。一个结论优先保留足以核验的最短证据；仅在前提、分母或反例分散时追加来源。摘录表格时给表头与相关行，避免复制整张长表。
+## 一次读证据，派生多个视图
 
-回读每条核心发现的全文上下文，包括数值、方向、条件和对照。短引命中仅证明文字位于该块。发现错误就修复对应主张并重跑两次检查。changes 记实际修改、原因或尚待确认的位置。输出必须含真实状态和范围，区分未报告、材料不全、不可读、冲突与执行故障。只给检查过的部分标成功；若部分材料仍能回答，先返回可用结果。
+阅读 [底稿字段字典](references/fields.md) 与 [证据核对](references/evidence.md)，将当前索引签名、实际章节、独立主张和问题对应写进 `$W/ledger.json`。每条比较保留条件、指标、组名、分母与方向。论文卡、章节摘要、知识点和读者回答都引用同一主张。先写有证据的直答，随后补前提、限制和次要章节。自拟样例见 [完整调用](examples/walkthrough.md)。
 
-## 识别容易读错的输入
+```sh
+python3 "$S/scripts/notes_flow.py" write --case "$C" --work "$W" --out "$O"
+python3 "$S/scripts/notes_flow.py" check --case "$C" --work "$W" --out "$O"
+```
 
-| 输入信号 | 具体处置 |
-|---|---|
-| PDF 空页、错序、双栏或扫描 | 看原始页，按栏顺序读。用资源表中的页渲染与 OCR 对目标页处理，保留物理页码、原件映射和 OCR 标记。放大核对负号、上下标、单位及表头；未能辨认的项列为待核。 |
-| 加密、权限拒绝、材料缺件 | 记下文件、解析错误、已成功读取的范围以及恢复所需页或附件。可从其余独立证据得出的结论照常定位。 |
-| 图表/公式跨页、正文与补充材料有差异 | 回看整页图像、续表标题和脚注；各版本分别定位。能判定分析集不同才合并解释。无法判定就保留两种读数。 |
-| 超长文、非中文、预算逼近 | 依目录分批并在工作区保存块清单和已核条目；优先答指定问题、主发现及相反证据，接着补章节。保留外文术语与原单位；在状态中写出实际覆盖范围。平台每例最多 64 次模型请求、900 秒。 |
-| 其他文件格式或缺少可执行工具 | 用实际环境中可用的阅读器，转成带源页/段/表映射的 UTF-8 文本。若 Python 不可用，按同一字段规范手工完成任务，并标注哪些锚点只经过人工检查。 |
-
-本版 v1.0。最小可复现调用与样例见 [示例](examples/walkthrough.md)。更新解析方式时须重建索引并重新验证全部证据。复用到新的论文集合时，可参照[对照与错引测试方法](references/benchmark.md)。
+对严格案例用 `fields.json` 投影必填字段，指定附件从工作区交付。打开实际 JSON 和读者附件，逐题检查内容；再逐条回读原件，检查方向、否定、条件、显著性和证据的覆盖范围。记录判断及来源到 `review.json` 后运行 `write --complete`，再执行 `check`。找不到数据时说明实际查过的材料、缺口和可接管位置，并保留阶段结果。接近时限优先复核已回答的主问题并落盘。

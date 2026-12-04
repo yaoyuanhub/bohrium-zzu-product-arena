@@ -1,13 +1,16 @@
 {
   "title": "两种显示模式的读数试验（自拟示例）",
+  "answers": [
+    {"id": "Q1", "question": "两种环境的读数如何比较，结论有哪些限制？", "claims": ["C1", "C2"], "status": "answered"}
+  ],
   "sections": [
     {
-      "id": "S1",
+      "id": "D1.S002",
       "title": "观测条件",
       "role": "规定比较对象和重复读取条件。"
     },
     {
-      "id": "S2",
+      "id": "D1.S003",
       "title": "观测结果",
       "role": "报告两种环境下的读数并指出测量限制。"
     }
@@ -15,7 +18,7 @@
   "claims": [
     {
       "id": "C1",
-      "section": "S1",
+      "section": "D1.S002",
       "field": "方法",
       "text": "同一台仪表在两种环境下观察相同输入，每种读取三次。",
       "terms": [
@@ -30,7 +33,7 @@
     },
     {
       "id": "C2",
-      "section": "S2",
+      "section": "D1.S003",
       "field": "结果",
       "text": "该仪表在明亮、遮光条件下的读数中位数分别为 12 lx 和 8 lx。",
       "conditions": "仪表未校准，单位沿用原始读数。",
@@ -39,6 +42,13 @@
         "median",
         "lx"
       ],
+      "knowledge": [{
+        "term": "中位数",
+        "original_forms": ["读数中位数"],
+        "aliases": ["median"],
+        "type": "指标",
+        "definition": "各环境三次仪表读数排序后的中间值"
+      }],
       "evidence": [
         {
           "block": "D1.B0005",
