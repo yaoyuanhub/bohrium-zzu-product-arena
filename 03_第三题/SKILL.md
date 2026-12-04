@@ -5,6 +5,8 @@ description: Turn supplied research papers and reader questions into section-ali
 
 # 文献总结与结构化笔记
 
+版本 v3.3
+
 先读案例、交付契约和读者任务。对照原文建立独立问题清单，逐条拆开复合要求，然后开始编写底稿。给读者可引用的直答、成立条件和原件定位，再按原文章节组织论文卡和知识点。
 
 ## 正常入口
@@ -31,3 +33,5 @@ python3 "$S/scripts/notes_flow.py" check --case "$C" --work "$W" --out "$O"
 ```
 
 常见严格契约字段自动投影，专属字段用 `fields.json`。打开实际 JSON 和读者附件，逐题逐子项检查，再回原文核对方向、否定、条件、显著性和证据。原文未报告时登记查过的块、范围及原因，并在 `review.json` 确认。待答或仅覆盖一部分时保留阶段结果。完成复核后运行 `write --complete` 和 `check`。工作区的 `knowledge.tsv` 与正文使用同一知识点及证据 ID。
+
+篇幅较长、扫描或需要精确坐标的 PDF 可用 [限时解析与独立核验](references/deep-reading.md)。先用少量页跑出阶段索引，再用同一工作目录继续。原件无法授权提取、页预算耗尽或 OCR 不可用时，检查实际页状态和诊断，保留已读证据并指定要补读的页。用独立 `audit` 检查底稿，用 `repair` 查看修复计划，回读可疑原页后才执行 `repair --apply`。

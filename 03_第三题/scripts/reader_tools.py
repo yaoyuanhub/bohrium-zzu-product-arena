@@ -40,6 +40,19 @@ def lookup(index, work, key, context, revision=None, draft=False):
         raise ValueError("anchor belongs to another index revision; use outline/locate after reindexing")
     blocks = {b["id"]: b for b in index["blocks"]}
     payload = {"reference": key, "index_signature": index["signature"]}
+    section = next((s for s in index["sections"] if s["id"] == key), None)
+    if section or any(doc["id"] == key for doc in index["documents"]):
+        doc = document_for(index, section["doc"] if section else key)
+        payload["document"] = document_identity(doc)
+        if section:
+            payload["section"] = section
+        else:
+            payload["sections"] = [s for s in index["sections"] if s["doc"] == key]
+        selected = [b for b in index["blocks"] if b["doc"] == doc["id"] and
+                    (not section or b["section_id"] == key)]
+        payload["block_ids"] = [b["id"] for b in selected[:max(1, context)]]
+        payload["block_count"] = len(selected)
+        return payload
     if key in blocks:
         block = blocks[key]
     elif re.fullmatch(r"E\d+", key):
@@ -78,7 +91,7 @@ def lookup(index, work, key, context, revision=None, draft=False):
                 doc_id = matches[0]
             doc = document_for(index, doc_id)
             page = evidence.get("pdf_page") or next(iter(re.findall(r"(?:PDF\s*(?:物理(?:第|页)?|p\.?)\s*|physical page\s*)(\d+)", evidence["locator"], re.I)), None)
-            payload.update(document={"id": doc["id"], "file": doc["file"], "sha256": doc["sha256"]},
+            payload.update(document=document_identity(doc),
                            physical_page=int(page) if page else None, location=evidence["locator"])
             return payload
     else:
@@ -91,11 +104,16 @@ def lookup(index, work, key, context, revision=None, draft=False):
     doc = document_for(index, block["doc"])
     omitted = INTERNAL_BLOCK_FIELDS
     payload.update(block={k: v for k, v in block.items() if k not in omitted},
-                   document={"id": doc["id"], "file": doc["file"], "sha256": doc["sha256"]},
+                   document=document_identity(doc),
                    context=near(index, block, context))
     if block.get("semantic_cells") and "cell" not in payload:
         payload["cell_ids"] = [cell["id"] for cell in block["semantic_cells"]]
     return payload
+
+
+def document_identity(doc):
+    return {"id": doc["id"], "file": doc.get("original_file", doc["file"]),
+            "sha256": doc.get("original_sha256", doc["sha256"])}
 
 
 def export(index, work, target, section_ids, after, limit):

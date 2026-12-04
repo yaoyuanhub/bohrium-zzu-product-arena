@@ -54,8 +54,8 @@ def settings(args, inventory):
     mode = getattr(args, "ocr", "auto")
     if mode == "pages" and not selected:
         raise ValueError("--ocr pages needs at least one --ocr-pages entry")
-    if mode != "pages" and selected:
-        raise ValueError("--ocr-pages requires --ocr pages")
+    if mode not in {"pages", "force"} and selected:
+        raise ValueError("--ocr-pages requires --ocr pages or --ocr force")
     return {"mode": mode, "selected": selected, "backend": backend, "language": language, "model": model,
             "models": fingerprints, "binary": binary, "max_pages": min(getattr(args, "ocr_max_pages", 3), 12),
             "page_seconds": min(getattr(args, "ocr_page_seconds", 15), 90),
@@ -112,7 +112,8 @@ def apply_ocr(path, document, records, config, budget):
                     (metrics["native_region_chars"] < 90 or metrics["native_area_fraction"] < .017)) or
                    ("image_regions" not in slot and metrics["native_page_chars"] < 30 and not slot.get("error")))
         slot["text_coverage"] = metrics
-        if (n in selected if config["mode"] == "pages" else suspect):
+        trigger = n in selected if config["mode"] == "pages" else (not selected or n in selected) if config["mode"] == "force" else suspect
+        if trigger:
             candidates.append((rank_page(metrics, by_page[n], config["focus"]), slot, region))
     for _, slot, region in sorted(candidates, key=lambda item: (item[0], -item[1]["pdf_page"]), reverse=True):
         n = slot["pdf_page"]
@@ -126,10 +127,14 @@ def apply_ocr(path, document, records, config, budget):
             report, blocks = recognize(path, n, region, config, min(config["page_seconds"], remaining))
         slot["ocr"] = report
         for block in blocks:
-            repeated = any(norm_text(block["text"]) == norm_text(native["text"]) and
-                           native.get("bbox") and area(intersect(block["bbox"], native["bbox"])) >= .4 * area(block["bbox"])
-                           for native in by_page[n])
-            if not repeated:
+            repeated = next((native for native in by_page[n] if native.get("source_layer") != "ocr"
+                             and norm_text(block["text"]) == norm_text(native["text"]) and native.get("bbox")
+                             and area(intersect(block["bbox"], native["bbox"])) >= .4 * area(block["bbox"])), None)
+            if repeated:
+                repeated.setdefault("ocr_duplicates", []).append(
+                    {"text": block["text"], "bbox": block["bbox"], "backend": block["ocr_backend"],
+                     "language": block["ocr_language"], "words": block["words"]})
+            else:
                 by_page[n].append(block)
         report["retained_blocks"] = sum(b.get("source_layer") == "ocr" for b in by_page[n])
         if report["status"] != "performed":
@@ -159,7 +164,7 @@ def recognize(path, page, region, config, timeout):
     script = str(Path(__file__).resolve())
     call = [sys.executable, script, str(path.resolve()), str(page),
             json.dumps(region), backend, config["language"], config.get("binary") or "", str(max(.01, timeout)),
-            "1" if config.get("model") else "0"]
+            "1" if config.get("model") else "0", config.get("password_env") or ""]
     try:
         proc = subprocess.run(call, cwd=config.get("model"), capture_output=True, timeout=timeout)
         if proc.returncode:
@@ -191,7 +196,7 @@ def lines_from_words(entries, region, size):
     return result
 
 
-def worker(path, number, box, backend, language, executable, timeout, local_models):
+def worker(path, number, box, backend, language, executable, timeout, local_models, password_env):
     deadline = time.monotonic() + float(timeout)
     try:
         import fitz
@@ -199,7 +204,8 @@ def worker(path, number, box, backend, language, executable, timeout, local_mode
         fitz = None
     n = int(number)
     if fitz:
-        with fitz.open(path) as document:
+        from pdf_source import open_pdf
+        with open_pdf(path, os.environ.get(password_env) if password_env else None) as document:
             pix = document[n - 1].get_pixmap(dpi=225, clip=fitz.Rect(box), alpha=False)
             image = pix.tobytes("png")
     elif backend == "tesseract":
@@ -224,10 +230,14 @@ def worker(path, number, box, backend, language, executable, timeout, local_mode
             words = ((w[4], w[:4], (w[5], w[6]), None) for w in page.get_text("words"))
             return lines_from_words(words, box, (page.rect.width, page.rect.height))
     language_args = ["--tessdata-dir", "."] if local_models == "1" else []
-    proc = subprocess.run([executable, "stdin", "stdout", "-l", language, *language_args, "tsv"], input=image,
+    proc = subprocess.run([executable, "stdin", "stdout", "-l", language, *language_args,
+                           "-c", "tessedit_create_tsv=1"], input=image,
                           capture_output=True, check=True, timeout=max(.01, deadline-time.monotonic()))
     words = []
-    for row in csv.DictReader(StringIO(proc.stdout.decode("utf-8")), delimiter="\t"):
+    rows = csv.DictReader(StringIO(proc.stdout.decode("utf-8-sig")), delimiter="\t")
+    if not rows.fieldnames or not {"level", "text", "conf"}.issubset(rows.fieldnames):
+        raise ValueError("Tesseract did not return a TSV word stream")
+    for row in rows:
         if row["level"] == "5" and row["text"].strip():
             x, y, w, h = [int(row[k]) for k in ("left", "top", "width", "height")]
             words.append((row["text"], (x, y, x+w, y+h),
@@ -237,6 +247,6 @@ def worker(path, number, box, backend, language, executable, timeout, local_mode
 
 
 if __name__ == "__main__":
-    pdf, number, coords, backend, language, executable, timeout, local_models = sys.argv[1:]
-    data = worker(pdf, number, json.loads(coords), backend, language, executable, timeout, local_models)
+    pdf, number, coords, backend, language, executable, timeout, local_models, password_env = sys.argv[1:]
+    data = worker(pdf, number, json.loads(coords), backend, language, executable, timeout, local_models, password_env)
     print(json.dumps(data, ensure_ascii=True))

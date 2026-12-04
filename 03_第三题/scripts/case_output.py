@@ -103,7 +103,9 @@ def bound_views(idx, ledger, inline):
                 by_claim[note["id"]]["sources"] = note["sources"]
     if inline:
         for item in [*views["answers"], *views["knowledge_points"], *views["limitations"],
-                     *views["paper_card"]["standard_fields"].values()]:
+                     *views["paper_card"]["standard_fields"].values(),
+                     *views["paper_card"]["canonical_fields"].values(),
+                     *(claim for slot in views["paper_card"]["canonical_fields"].values() for claim in slot["statements"])]:
             if "sources" in item:
                 item["sources"] = [sources[key] for key in item["sources"]]
     return views, by_claim

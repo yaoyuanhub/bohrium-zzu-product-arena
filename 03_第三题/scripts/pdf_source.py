@@ -6,7 +6,7 @@ import subprocess
 from xml.etree import ElementTree as ET
 
 from paper_sources import piece, table_text
-from pdf_tables import collect_tables
+from pdf_tables import collect_tables, collect_plumber
 
 
 CAPTION = re.compile(r"^(Fig(?:ure)?\.?|Table|图|表)\s*(\d+[A-Za-z]?)(?=\s|[.:：—–]|$)", re.I)
@@ -131,38 +131,70 @@ def split_columns(lines, width):
     return [lines]
 
 
-def pymupdf(path, warnings):
+def open_pdf(path, password=None):
     import fitz
+    doc = fitz.open(path)
+    if doc.needs_pass and (not password or not doc.authenticate(password)):
+        doc.close()
+        raise PermissionError("PDF requires an authorized readable copy or a valid password")
+    if doc.is_encrypted or not doc.permissions & fitz.PDF_PERM_COPY:
+        doc.close()
+        raise PermissionError("PDF does not allow text extraction")
+    return doc
+
+
+def native_page(page, warnings, detail=False, tables="native", password=None):
+    import fitz
+    images = page.get_image_info()
+    meta = {"width": page.rect.width, "height": page.rect.height, "rotation": page.rotation,
+            "pdf_label": page.get_label() or None, "images": len(images),
+            "image_regions": [list(fitz.Rect(im["bbox"]) * page.rotation_matrix) for im in images]}
+    if detail:
+        meta["coordinates"] = {"basis": "PDF points, top-left, crop box",
+                               "crop_box": list(page.cropbox), "media_box": list(page.mediabox),
+                               "native_to_display": list(page.rotation_matrix),
+                               "display_to_native": list(page.derotation_matrix)}
+    blocks = []
+    raw = page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)
+    for index, block in enumerate(raw["blocks"], 1):
+        for rows in split_columns(block.get("lines", []), page.cropbox.width):
+            text = "\n".join("".join(s["text"] for s in line["spans"]) for line in rows)
+            if not text.strip():
+                continue
+            first = rows[0]["spans"]
+            meaningful = [line for line in rows if any(s["text"].strip() for s in line["spans"])]
+            rect = fitz.Rect(meaningful[0]["bbox"])
+            for line in meaningful[1:]:
+                rect |= fitz.Rect(line["bbox"])
+            record = piece(text, bbox=list(rect * page.rotation_matrix), raw_order=index,
+                           first_size=max((s["size"] for s in first), default=0),
+                           first_bold=any(s["flags"] & 16 for s in first))
+            if detail:
+                record["native_bbox"] = list(rect)
+                record["line_spans"] = [
+                    {"native_bbox": list(line["bbox"]),
+                     "bbox": list(fitz.Rect(line["bbox"]) * page.rotation_matrix),
+                     "direction": list(line["dir"]),
+                     "spans": [{"text": s["text"], "font": s["font"], "size": s["size"],
+                                "flags": s["flags"], "native_bbox": list(s["bbox"])} for s in line["spans"]]}
+                    for line in meaningful]
+            blocks.append(record)
+    if tables != "off":
+        grid = [] if tables == "pdfplumber" else collect_tables(page, warnings, page.number + 1)
+        captioned = any(re.match(r"^Table\s+\d+", b["text"], re.I) for b in blocks)
+        if tables == "pdfplumber" or (tables == "auto" and captioned and not grid and page.rotation == 0):
+            grid.extend(collect_plumber(page, warnings, password=password))
+        blocks.extend(grid)
+    return meta, blocks
+
+
+def pymupdf(path, warnings):
     pages = []
-    with fitz.open(path) as doc:
-        if doc.needs_pass or (doc.is_encrypted or not doc.permissions & fitz.PDF_PERM_COPY):
-            raise PermissionError("PDF requires an authorized readable copy with extraction permitted")
+    with open_pdf(path) as doc:
         bookmarks = doc.get_toc()
         for n in range(doc.page_count):
             try:
-                page = doc[n]
-                images = page.get_image_info()
-                meta = {"width": page.rect.width, "height": page.rect.height, "rotation": page.rotation,
-                        "pdf_label": page.get_label() or None, "images": len(images),
-                        "image_regions": [list(fitz.Rect(im["bbox"]) * page.rotation_matrix) for im in images]}
-                blocks = []
-                raw = page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)
-                for index, block in enumerate(raw["blocks"], 1):
-                    for rows in split_columns(block.get("lines", []), page.cropbox.width):
-                        text = "\n".join("".join(s["text"] for s in line["spans"]) for line in rows)
-                        if not text.strip():
-                            continue
-                        first = rows[0]["spans"]
-                        meaningful = [line for line in rows if any(s["text"].strip() for s in line["spans"])]
-                        rect = fitz.Rect(meaningful[0]["bbox"])
-                        for line in meaningful[1:]:
-                            rect |= fitz.Rect(line["bbox"])
-                        rect *= page.rotation_matrix
-                        blocks.append(piece(text, bbox=list(rect), raw_order=index,
-                                            first_size=max((s["size"] for s in first), default=0),
-                                            first_bold=any(s["flags"] & 16 for s in first)))
-                blocks.extend(collect_tables(page, warnings, n + 1))
-                pages.append((meta, blocks))
+                pages.append(native_page(doc[n], warnings))
             except (RuntimeError, ValueError, IndexError) as exc:
                 pages.append(({"error": str(exc)}, []))
     return pages, bookmarks, "pdf-pymupdf"
@@ -212,10 +244,15 @@ def read_pdf(path, warnings):
     except (ImportError, ValueError, RuntimeError) as exc:
         warnings.append({"kind": "parser_fallback", "detail": str(exc)})
         pages, bookmarks, backend = poppler(path)
+    records, slots = organize_pages(list(enumerate(pages, 1)), bookmarks, warnings)
+    return records, backend, slots, bookmarks
+
+
+def organize_pages(pages, bookmarks, warnings):
     records, slots = [], []
     margins = Counter()
     footer_candidates = {}
-    for n, (meta, blocks) in enumerate(pages, 1):
+    for n, (meta, blocks) in pages:
         slot = dict(meta, pdf_page=n, text_blocks=sum(b.get("kind") != "table" for b in blocks))
         slots.append(slot)
         meta["pdf_page"] = n
@@ -271,4 +308,4 @@ def read_pdf(path, warnings):
         if record["pdf_page"] in printed:
             record["printed_page"] = printed[record["pdf_page"]]
     table_links(records)
-    return records, backend, slots, bookmarks
+    return records, slots

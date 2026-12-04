@@ -1,10 +1,11 @@
-# Paper Trail Notes v3.2
+# Paper Trail Notes v3.3
 
 给研究者交付按原文章节排列的笔记、可检索的论文卡和材料问答。独立问题清单先于阅读底稿建立。每条主要事实写入一份共享底稿，再生成 JSON、Markdown 和带证据 ID 的知识点 TSV。
 
 - [Skill 入口](SKILL.md) 适用于 Harbor 和本地 Agent。
 - [完整自拟示例](examples/walkthrough.md) 演示从解析前检查点到经复核的 JSON 与 Markdown。
 - [字段字典](references/fields.md)、[证据核对](references/evidence.md) 和 [运行与契约](references/runtime.md) 描述底稿、依赖和故障恢复。
+- [限时解析与独立核验](references/deep-reading.md) 提供 PDF 检查点、回导、批量标框、底稿修复和独立契约检查命令。
 - [对照复核方法](references/benchmark.md) 用于在同一份新材料上复测。
 
 在 Skill 入口同级运行以下命令。它用单独的临时目录保留原件、工作区及实际产物。

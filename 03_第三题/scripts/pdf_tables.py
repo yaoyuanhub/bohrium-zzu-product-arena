@@ -196,11 +196,12 @@ def coordinate_cells(page, box, caption):
             native = page.get_text("text", clip=[location[0]-.6, location[1]-.6,
                                     location[2]+.6, location[3]+.6]).strip()
             confidence = "native_match" if comparison(native) == comparison(value) else "review"
+            marker = re.search(r"([*†‡]+)$", value)
             cells.append({"row": label, "column": column, "group": group, "sample_n": sample,
                           "row_number": row_no, "column_number": j+1, "value": value,
                           "detected": value, "native": native, "status": confidence,
                           "unit": unit(column, caption["text"]), "bbox": transform(page, location),
-                          "label": caption["label"]})
+                          "label": caption["label"], "footnote": marker[1] if marker else ""})
         matrix.append(line)
     return cells, matrix
 
@@ -264,9 +265,58 @@ def cell_match(block, cell):
     candidates = block.get("semantic_cells", [])
     if not candidates:
         return None
-    required = ("row", "column", "value", "group", "sample_n", "unit", "label", "pdf_page")
+    required = ("row", "column", "value", "group", "sample_n", "unit", "label", "pdf_page", "footnote")
     matches = [c for c in candidates if all(k not in cell or comparison(str(cell[k])) == comparison(str(c.get(k, "")))
                                              for k in required)]
     if len(matches) != 1 or matches[0]["status"] != "native_match":
         return False
     return matches[0]
+
+
+def collect_plumber(page, warnings, password=None):
+    """Fallback grid proposals read independently from the original PDF."""
+    try:
+        import pdfplumber
+    except ImportError:
+        warnings.append({"kind": "table_backend_unavailable", "pdf_page": page.number + 1,
+                         "detail": "pdfplumber unavailable; use original-page review"})
+        return []
+    if page.rotation:
+        warnings.append({"kind": "table_review", "pdf_page": page.number + 1,
+                         "detail": "pdfplumber grid fallback requires an unrotated page"})
+        return []
+    results = []
+    try:
+        with pdfplumber.open(page.parent.name, password=password) as source:
+            original = source.pages[page.number]
+            for table in original.find_tables():
+                rows, raw_grid = table.extract(), []
+                for i, row in enumerate(table.rows):
+                    cells = []
+                    for j, cell in enumerate(row.cells):
+                        if cell is None:
+                            cells.append(None)
+                            continue
+                        suggested = (rows[i][j] or "") if i < len(rows) and j < len(rows[i]) else ""
+                        reread = page.get_text("text", clip=cell).strip()
+                        cells.append({"bbox": transform(page, cell), "detected": suggested,
+                                      "native": reread, "status": "exact" if comparison(suggested) == comparison(reread) else "mismatch"})
+                    raw_grid.append(cells)
+                clean = [[value or "" for value in row] for row in rows]
+                if len(clean) < 2:
+                    continue
+                box = list(table.bbox)
+                candidates = [cap for cap in find_captions(page) if associates(box, cap)]
+                info = {}
+                if len(candidates) == 1:
+                    cap = candidates[0]
+                    cells, matrix = coordinate_cells(page, box, cap)
+                    info = {"label": cap["label"], "caption": cap["text"], "semantic_cells": cells,
+                            "coordinate_rows": matrix}
+                results.append(piece(table_text(info.get("coordinate_rows") or clean), kind="table",
+                                     bbox=transform(page, box), rows=clean, cells_review=True,
+                                     grid_cells=raw_grid, method="pdfplumber+native-readback", **info))
+    except Exception as exc:
+        warnings.append({"kind": "table_review", "pdf_page": page.number + 1,
+                         "detail": "pdfplumber failed: " + type(exc).__name__})
+    return results

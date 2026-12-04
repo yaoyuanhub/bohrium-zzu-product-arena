@@ -14,6 +14,14 @@ SLOT_NAMES = {
     "limitations": ("局限", "限制", "适用边界", "limitations", "limits"),
 }
 CONTEXT = ("object", "group", "conditions", "indicator", "metric", "denominator", "unit", "scope", "interpretation")
+CANONICAL_SLOTS = {
+    "research_question": "research_question",
+    "data_and_materials": "data_sample",
+    "methodology_and_conditions": "methods_conditions",
+    "key_findings": "findings",
+    "premises_and_assumptions": "premises",
+    "limitations_and_scope": "limitations",
+}
 
 
 def references(ids, notes):
@@ -21,9 +29,13 @@ def references(ids, notes):
 
 
 def standard_fields(ledger, notes, sources):
-    explicit = ledger.get("card_slots", {})
+    explicit = dict(ledger.get("card_slots", {}))
+    for name, key in CANONICAL_SLOTS.items():
+        if name in explicit and key not in explicit:
+            explicit[key] = explicit[name]
     full = ledger.get("reading_scope") == "full"
     labels = {normalized(label): key for key, names in SLOT_NAMES.items() for label in (key, *names)}
+    labels.update({normalized(name): key for name, key in CANONICAL_SLOTS.items()})
     inferred = {}
     for item in notes.values():
         key = labels.get(normalized(item["field"]))
@@ -50,6 +62,26 @@ def standard_fields(ledger, notes, sources):
     return slots
 
 
+def canonical_fields(standard, notes, reviewed):
+    result = {}
+    for name, key in CANONICAL_SLOTS.items():
+        slot = standard.get(key, {"status": "pending", "scope": "", "claims": [], "sources": [], "locators": []})
+        statements = []
+        for cid in slot["claims"]:
+            if cid in notes:
+                note = notes[cid]
+                item = {"claim": cid, "text": note["text"], "state": note.get("state", "reported"),
+                        "sources": list(note["sources"])}
+                if "conditions" in note:
+                    item["conditions"] = note["conditions"]
+                statements.append(item)
+        verification = ("reviewed" if reviewed else "indexed") if slot["sources"] else "pending"
+        if slot["status"] in {"not_reported", "not_applicable", "outside_scope"}:
+            verification = "reviewed" if reviewed else "pending"
+        result[name] = dict(slot, statements=statements, verification=verification)
+    return result
+
+
 def card_issues(ledger, views, index):
     errors = []
     full = ledger.get("reading_scope") == "full"
@@ -62,7 +94,7 @@ def card_issues(ledger, views, index):
         if status == "recorded":
             valid = valid and bool(item["sources"] and item["scope"] and item["locators"])
         elif status in {"not_reported", "not_applicable"}:
-            declared = ledger.get("card_slots", {}).get(key, {}).get("locators", [])
+            declared = item["locators"]
             valid = valid and bool(item["scope"] and item.get("reason") and declared and set(declared) <= anchors)
         elif status == "outside_scope":
             valid = not full and bool(item["scope"] and item.get("reason"))

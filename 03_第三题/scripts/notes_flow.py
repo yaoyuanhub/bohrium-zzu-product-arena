@@ -11,12 +11,13 @@ import tempfile
 import time
 
 from case_input import identity, load_case, within
-from case_output import (atomic_text, bound_views, check_bindings, contract_fields,
+from case_output import (as_json, atomic_text, bound_views, check_bindings, contract_fields,
                          contradicts_completion, current, digest, expand, is_partial,
                          output_lock, publish, schema_contract)
 from note_audit import check_contract, check_ledger, render
-from pdf_source import run_tool
-from projection import aliases_for, audit_fields, bindings_view, project_defaults
+from pdf_source import open_pdf, run_tool
+from pdf_document import page_set, parse as parse_pdf
+from projection import aliases_for, audit_fields, bindings_view, field_rule, project_defaults, resolve_rule
 from question_inventory import build_inventory, projection_issues, question_issues
 from page_ocr import recognize, settings as ocr_settings
 from reader_tools import brief, export, lookup, overlay, terms
@@ -27,7 +28,7 @@ from study_views import alias_warnings, card_issues, knowledge_tsv
 
 
 GAPS_BLOCKING = {"missing", "unreadable", "conflict", "pending", "in_progress", "failed", "insufficient"}
-CASE_COMMANDS = {"init", "index", "questions", "write", "check"}
+CASE_COMMANDS = {"init", "index", "questions", "write", "check", "audit", "repair"}
 
 
 def load_optional(path, default):
@@ -139,7 +140,8 @@ def all_material_limits(index):
         key = doc["id"]
         for warning in doc["warnings"]:
             kind = warning["kind"]
-            if kind in {"missing", "read_failed", "empty", "unreadable_page", "sparse_text", "mixed_page_review"}:
+            if kind in {"missing", "read_failed", "empty", "unreadable_page", "sparse_text", "mixed_page_review",
+                        "page_limit", "page_timeout", "budget_exhausted", "pending"}:
                 pos = key + (":p" + str(warning["pdf_page"]) if "pdf_page" in warning else "")
                 yield pos, "%s %s (%s)" % (doc["file"], kind, pos)
 
@@ -188,6 +190,7 @@ def empty_core(fields, contract, wanted, allowed):
         name = path.rsplit(".", 1)[-1]
         if name in non_core:
             return
+        rule = resolve_rule(contract, rule)
         if not meaningful(value):
             reason = allowed.get(path, allowed.get(name, ""))
             if not isinstance(reason, str) or not reason.strip():
@@ -205,9 +208,8 @@ def empty_core(fields, contract, wanted, allowed):
             for i, item in enumerate(value):
                 yield from walk(rule["items"], item, path + "[%d]" % i)
 
-    root = contract.get("properties", {}) if schema_contract(contract) else contract
     for key in sorted((wanted & fields.keys()) - non_core):
-        yield from walk(root.get(key) if isinstance(root, dict) else None, fields[key], key)
+        yield from walk(field_rule(contract, key), fields[key], key)
 
 
 def project(args, case, info, inventory, index=None, ledger=None, audit=None, stage="partial"):
@@ -236,6 +238,12 @@ def project(args, case, info, inventory, index=None, ledger=None, audit=None, st
                            for key, reason in limits)
     defaults = dict(views, case_id=cid, changes=change, uncertainty=uncertainty,
                     status="success" if complete else "partial")
+    if index:
+        abstracts = {section["id"] for section in index["sections"] if
+                     section["title"].strip().casefold() in {"abstract", "摘要"} and section["doc"] == "D1"}
+        defaults["__abstract"] = " ".join(b["text"] for b in index["blocks"] if
+                                         b["section_id"] in abstracts and b.get("kind") not in {"heading", "title"}
+                                         and not b.get("repeated_margin") and not b.get("page_footer"))
     # Earlier checkpoints can use genuinely unknown placeholders only.
     if checkpoint:
         defaults.update(paper_card={}, section_notes=[], sources=[], answers=[], knowledge_points=[],
@@ -271,6 +279,14 @@ def project(args, case, info, inventory, index=None, ledger=None, audit=None, st
                                              "stage": stage, "sources": views["sources"]},
                                             ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
     }
+    if not checkpoint:
+        machine = {"stage": stage, "case_sha256": info["case_sha256"], "index_signature": index["signature"],
+                   "ledger_sha256": ledger_hash, "result_sha256": digest(as_json(fields).encode("utf-8")),
+                   "knowledge_sha256": digest(generated["knowledge.tsv"]),
+                   "evidence_catalog_sha256": digest(generated["evidence-catalog.json"]),
+                   "checks": audit["counts"], "review": audit["review"], "repairs": audit["repairs"],
+                   "projection": audit_fields(contract, wanted, fields, complete, {}, list(errors))}
+        generated["machine-report.json"] = as_json(machine).encode("utf-8")
     include_notes, attachments, missing = local_files(out, work, case, generated)
     if complete:
         acceptance = load_optional(work / "review.json", {})
@@ -391,6 +407,21 @@ def get_inventory(args, case, task, info):
 def run(args):
     work = args.work.resolve()
     args.work = work
+    if args.command == "parse-pdf":
+        return parse_pdf(args.source, work, pdf_options(args), ocr_settings(args, {"questions": []}),
+                         reset=args.refresh_index)
+    if args.command == "check-contract":
+        case, result = read_json(args.case), read_json(args.result)
+        report = check_contract(case, result)
+        want = contract_fields(case["output_contract"]) | {"case_id"}
+        status_values = [result[key] for key in aliases_for(result, "status")]
+        complete = bool(status_values) and not any(is_partial(v) or contradicts_completion(v) for v in status_values)
+        details = audit_fields(case["output_contract"], want, result, complete, {}, report["errors"])
+        if not status_values:
+            details["stage"] = "unspecified"
+        combined = dict(details, valid=not report["errors"], result=str(args.result.resolve()), review=report["review"])
+        write_json(work / "external-contract-check.json", combined)
+        return combined
     if args.command not in CASE_COMMANDS:
         index = read_json(work / "index.json")
         if args.command == "anchor":
@@ -408,32 +439,49 @@ def run(args):
         if args.command == "locate":
             return locate(index, args.query, args.limit, args.section)
         document = next((d for d in index["documents"] if d["id"] == args.document), None)
-        if not document or not 1 <= args.page <= len(document.get("pages", [])):
+        if not document or not document.get("pages"):
             raise ValueError("select an indexed physical PDF page")
         path = Path(document["path"])
         if sha256(path) != document["sha256"]:
             raise ValueError("source changed since indexing")
-        return visual_page(document, path, args, index)
+        if document.get("mode") == "pdf-page-json":
+            original = next((doc for doc in index["documents"] if doc.get("sha256") == document["original_sha256"] and
+                             Path(doc["path"]).suffix.lower() == ".pdf"), None)
+            if not original:
+                raise ValueError("add the original PDF matching the imported SHA-256 to render its page")
+            path = Path(original["path"])
+            if sha256(path) != document["original_sha256"]:
+                raise ValueError("original PDF changed since indexing")
+        return visual_selection(document, path, args, index)
     work.mkdir(parents=True, exist_ok=True)
     case, task, paths, info = case_paths(args)
     inventory = get_inventory(args, case, task, info)
     if args.command == "questions":
         return inventory
+    if args.command in {"audit", "repair"}:
+        from ledger_tools import run_ledger_check
+
+        with output_lock(work / "index.lock"):
+            index = read_json(work / "index.json")
+            verify_fresh(index, paths)
+            return run_ledger_check(work, index, section_checks, args.command == "repair",
+                                    getattr(args, "apply", False))
     if args.command == "index":
         if not (work / "case-state.json").exists():
             raise ValueError("run init before indexing")
         if not paths:
             raise ValueError("no mapped files; pass --material CASE_RELATIVE_FILE for each original")
         config = ocr_settings(args, inventory)
+        bounded = pdf_options(args, prefix="pdf_")
         if any(int(d[1:]) > len(paths) for d, n in config["selected"]):
             raise ValueError("specified OCR document is absent from the material list")
         with output_lock(work / "index.lock"):
             expected = [(p, sha256(p)) for p in paths]
             cached = load_optional(work / "index.json", {})
             recorded = [(Path(d["path"]), d.get("sha256")) for d in cached.get("documents", [])]
-            reuse = (not args.refresh_index and cached.get("version") == INDEX_VERSION and
+            reuse = (not bounded and not args.refresh_index and not cached.get("pdf_params") and cached.get("version") == INDEX_VERSION and
                      cached.get("ocr_config") == config and recorded == expected)
-            index = cached if reuse else make_index(paths, config)
+            index = cached if reuse else make_index(paths, config, bounded, work)
             if expected != [(p, sha256(p)) for p in paths]:
                 raise ValueError("materials changed while indexing; retry")
             if not reuse:
@@ -467,6 +515,37 @@ def run(args):
             return write_result(args, case, info, inventory, transaction, index, ledger, audit)
 
 
+def visual_selection(document, path, args, index):
+    count = len(document["pages"])
+    if args.page is not None and not 1 <= args.page <= count:
+        raise ValueError("physical page is outside the indexed document")
+    if args.page is not None and not args.pages and not args.region:
+        return visual_page(document, path, args, index)
+    if args.page is None and not args.pages and not args.region:
+        raise ValueError("visual needs --page, --pages or --region")
+    requests = [(p, args.box) for p in page_set(args.pages, count)] if args.pages else []
+    if args.page:
+        requests.append((args.page, args.box))
+    for value in args.region or []:
+        match = re.fullmatch(r"([1-9]\d*):(.+)", value)
+        if not match or not 1 <= int(match[1]) <= count:
+            raise ValueError("--region uses indexed physical page:X0,Y0,X1,Y1")
+        box = [float(v) for v in match[2].split(",")]
+        if len(box) != 4:
+            raise ValueError("--region requires four coordinates")
+        requests.append((int(match[1]), box))
+    results = []
+    for n, box in requests:
+        local = argparse.Namespace(**vars(args))
+        local.page = n
+        local.box = box
+        try:
+            results.append(visual_page(document, path, local, index))
+        except (ValueError, OSError, RuntimeError) as exc:
+            results.append({"physical_page": n, "region": box, "status": "failed", "error": str(exc)})
+    return {"pages": results, "rendered": sum("image" in r for r in results)}
+
+
 def visual_page(document, path, args, index):
     page_meta = document["pages"][args.page - 1]
     box = args.box
@@ -492,9 +571,7 @@ def visual_page(document, path, args, index):
         native = "\n".join(b["text"] for b in records if not box or (b.get("bbox") and
                            all(box[i] <= b["bbox"][i] for i in (0, 1)) and all(b["bbox"][i] <= box[i] for i in (2, 3))))
     else:
-        with fitz.open(path) as pdf:
-            if pdf.needs_pass or not pdf.permissions & fitz.PDF_PERM_COPY:
-                raise PermissionError("PDF requires an authorized readable copy")
+        with open_pdf(path, os.environ.get(args.password_env) if args.password_env else None) as pdf:
             page = pdf[args.page - 1]
             target_box = fitz.Rect(box) if box else page.rect
             source_box = target_box * page.derotation_matrix
@@ -503,8 +580,9 @@ def visual_page(document, path, args, index):
             raster_coverage = min(1, round(raster_area / source_box.get_area(), 3)) if source_box.get_area() else None
             page.get_pixmap(dpi=180, clip=target_box).save(target)
         backend = "PyMuPDF"
-    report = {"file": document["file"], "physical_page": args.page, "image": str(target),
-              "render_backend": backend, "verification": "manual", "source_sha256": document["sha256"],
+    report = {"file": document.get("original_file", document["file"]), "physical_page": args.page, "image": str(target),
+              "render_backend": backend, "verification": "manual",
+              "source_sha256": document.get("original_sha256", document["sha256"]),
               "region_pdf_points": box, "printed_page": page_meta.get("printed_page"),
               "native_characters": sum(not char.isspace() for char in native), "image_area_fraction": raster_coverage}
     if native.strip():
@@ -522,6 +600,7 @@ def visual_page(document, path, args, index):
         elif args.ocr_data:
             args.ocr_language = args.ocr
             config = ocr_settings(args, {"questions": []})
+            config["password_env"] = args.password_env
             region = box or [0, 0, page_meta.get("width", 0), page_meta.get("height", 0)]
             result, rows = recognize(path, args.page, region, config, timeout)
             ocr.update(result)
@@ -539,6 +618,15 @@ def visual_page(document, path, args, index):
         write_json(target.with_suffix(".json"), report)
     if args.overlay:
         report["overlay"] = overlay(index, document, args.page, report)
+        if report["overlay"].get("path"):
+            try:
+                import fitz
+                with fitz.open("svg", Path(report["overlay"]["path"]).read_bytes()) as graphic:
+                    png = target.with_suffix(".overlay.png")
+                    graphic[0].get_pixmap(matrix=fitz.Matrix(2, 2)).save(png)
+                report["overlay"]["png"] = str(png)
+            except (ImportError, OSError, RuntimeError) as exc:
+                report["overlay"]["png_status"] = type(exc).__name__
         write_json(target.with_suffix(".json"), report)
     return report
 
@@ -548,6 +636,44 @@ def positive(value):
     if n < 1:
         raise argparse.ArgumentTypeError("expected a positive integer")
     return n
+
+
+def seconds(value):
+    n = float(value)
+    if not math.isfinite(n) or not 0 < n <= 900:
+        raise argparse.ArgumentTypeError("expected seconds in (0, 900]")
+    return n
+
+
+def pdf_options(args, prefix=""):
+    names = ("pages", "max_pages", "total_seconds", "page_seconds", "password_env", "tables", "render")
+    values = {name: getattr(args, prefix + name) for name in names}
+    if prefix and all(value is None or value is False for value in values.values()):
+        return None
+    defaults = {"max_pages": 10000, "total_seconds": 120, "page_seconds": 25, "tables": "auto", "render": False}
+    return dict({**defaults, **{k: v for k, v in values.items() if v is not None}},
+                reset=getattr(args, "refresh_index", False))
+
+
+def add_pdf_options(command, prefix=""):
+    command.add_argument("--" + prefix + "pages")
+    command.add_argument("--" + prefix + "max-pages", type=positive)
+    command.add_argument("--" + prefix + "total-seconds", type=seconds)
+    command.add_argument("--" + prefix + "page-seconds", type=seconds)
+    command.add_argument("--" + prefix + "password-env")
+    command.add_argument("--" + prefix + "tables", choices=("auto", "native", "pdfplumber", "off"))
+    command.add_argument("--" + prefix + "render", action="store_true")
+
+
+def add_ocr_options(command):
+    command.add_argument("--ocr", choices=("auto", "off", "pages", "force"), default="auto")
+    command.add_argument("--ocr-pages", action="append")
+    command.add_argument("--ocr-engine", choices=("auto", "tesseract", "pymupdf"), default="auto")
+    command.add_argument("--ocr-language", default="eng")
+    command.add_argument("--ocr-data", type=Path)
+    command.add_argument("--ocr-max-pages", type=positive, default=3)
+    command.add_argument("--ocr-page-seconds", type=positive, default=15)
+    command.add_argument("--ocr-total-seconds", type=positive, default=45)
 
 
 def runtime_record(args, started, code, result):
@@ -579,7 +705,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("init", "index", "questions", "brief", "outline", "read", "locate", "anchor",
-                 "export-reading", "terms", "visual", "write", "check"):
+                 "export-reading", "terms", "visual", "parse-pdf", "check-contract", "audit", "repair", "write", "check"):
         command = commands.add_parser(name)
         command.add_argument("--work", required=True, type=Path)
         if name in CASE_COMMANDS:
@@ -590,14 +716,18 @@ def main():
             command.add_argument("--material", action="append")
             command.add_argument("--brief", action="store_true")
             command.add_argument("--refresh-index", action="store_true")
-            command.add_argument("--ocr", choices=("auto", "off", "pages"), default="auto")
-            command.add_argument("--ocr-pages", action="append")
-            command.add_argument("--ocr-engine", choices=("auto", "tesseract", "pymupdf"), default="auto")
-            command.add_argument("--ocr-language", default="eng")
-            command.add_argument("--ocr-data", type=Path)
-            command.add_argument("--ocr-max-pages", type=positive, default=3)
-            command.add_argument("--ocr-page-seconds", type=positive, default=15)
-            command.add_argument("--ocr-total-seconds", type=positive, default=45)
+            add_ocr_options(command)
+            add_pdf_options(command, "pdf-")
+        if name == "parse-pdf":
+            command.add_argument("--source", required=True, type=Path)
+            command.add_argument("--refresh-index", action="store_true")
+            add_pdf_options(command)
+            add_ocr_options(command)
+        if name == "check-contract":
+            command.add_argument("--case", required=True, type=Path)
+            command.add_argument("--result", required=True, type=Path)
+        if name == "repair":
+            command.add_argument("--apply", action="store_true")
         if name == "questions":
             command.add_argument("--refresh", action="store_true")
         if name == "write":
@@ -624,7 +754,10 @@ def main():
             command.add_argument("--limit", type=positive, default=20)
         if name == "visual":
             command.add_argument("--document", required=True)
-            command.add_argument("--page", required=True, type=positive)
+            command.add_argument("--page", type=positive)
+            command.add_argument("--pages")
+            command.add_argument("--region", action="append")
+            command.add_argument("--password-env")
             command.add_argument("--ocr", metavar="LANG")
             command.add_argument("--ocr-data", type=Path)
             command.add_argument("--ocr-timeout", type=positive, default=45)
@@ -641,9 +774,12 @@ def main():
         runtime_record(args, started, 1, None)
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 1
-    runtime_record(args, started, 0, result)
+    status = (args.command == "parse-pdf" and result["status"] == "failed") or (
+        args.command == "check-contract" and not result["valid"]) or (
+        args.command in {"audit", "repair"} and bool(result["errors"]))
+    runtime_record(args, started, int(status), result)
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
-    return 0
+    return int(status)
 
 
 if __name__ == "__main__":

@@ -11,12 +11,13 @@ from zipfile import BadZipFile
 
 from paper_sources import structured
 from page_ocr import apply_ocr
+from pdf_document import SCHEMA as PDF_SCHEMA, imported as import_pdf, parse as bounded_pdf
 from pdf_source import read_pdf
-from source_index import norm
+from source_index import norm, read_json
 
 
 INDEX_VERSION = 4
-INTERNAL_BLOCK_FIELDS = {"rows", "coordinate_rows", "grid_cells", "semantic_cells", "words"}
+INTERNAL_BLOCK_FIELDS = {"rows", "coordinate_rows", "grid_cells", "semantic_cells", "words", "line_spans", "ocr_duplicates"}
 
 
 def sha256(path):
@@ -30,7 +31,7 @@ def sha256(path):
         return None
 
 
-def make_index(paths, ocr_config=None):
+def make_index(paths, ocr_config=None, pdf_params=None, work=None):
     index = {"version": INDEX_VERSION, "documents": [], "sections": [], "blocks": []}
     budget = {"deadline": None, "spent": 0}
     for number, path in enumerate(paths, 1):
@@ -41,12 +42,41 @@ def make_index(paths, ocr_config=None):
             if document["sha256"] is None:
                 raise FileNotFoundError("case material missing: " + str(path))
             if path.suffix.lower() == ".pdf":
-                raw, mode, slots, bookmarks = read_pdf(path, document["warnings"])
+                if pdf_params:
+                    config = dict(ocr_config, selected=[["D1", n] for d, n in ocr_config["selected"] if d == document["id"]])
+                    report = bounded_pdf(path, work / ("pdf-" + document["id"]), pdf_params, config,
+                                         reset=pdf_params.get("reset", False))
+                    if "document" not in report:
+                        raise ValueError(report["reason"])
+                    snapshot, slots, raw = import_pdf(report["document"])
+                    mode, bookmarks = snapshot["source"]["backend"], snapshot["source"]["bookmarks"]
+                    document["pdf_progress"] = report
+                    for p in slots:
+                        document["warnings"].extend(p["warnings"])
+                        if p["state"] not in {"parsed", "not_requested"}:
+                            document["warnings"].append({"kind": p["state"], "pdf_page": p["pdf_page"]})
+                else:
+                    raw, mode, slots, bookmarks = read_pdf(path, document["warnings"])
                 document.update(pages=slots, bookmarks=bookmarks)
-                if ocr_config:
+                if ocr_config and not pdf_params:
                     if budget["deadline"] is None:
                         budget["deadline"] = time.monotonic() + ocr_config["total_seconds"]
                     raw = apply_ocr(path, document, raw, ocr_config, budget)
+            elif path.suffix.lower() == ".json":
+                payload = read_json(path)
+                if isinstance(payload, dict) and payload.get("schema") == PDF_SCHEMA:
+                    snapshot, slots, raw = import_pdf(path, payload)
+                    original = snapshot["source"]
+                    mode = "pdf-page-json"
+                    document.update(pages=slots, bookmarks=original["bookmarks"],
+                                    original_file=original["file"], original_sha256=original["sha256"],
+                                    original_backend=original["backend"])
+                    for p in slots:
+                        document["warnings"].extend(p["warnings"])
+                        if p["state"] not in {"parsed", "not_requested"}:
+                            document["warnings"].append({"kind": p["state"], "pdf_page": p["pdf_page"]})
+                else:
+                    raw, mode = structured(path)
             else:
                 raw, mode = structured(path)
         except (OSError, ValueError, ParseError, ExpatError, BadZipFile, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
@@ -56,6 +86,8 @@ def make_index(paths, ocr_config=None):
         document["mode"] = mode
         add_sections(index, document, raw)
     index["ocr_config"] = ocr_config
+    if pdf_params:
+        index["pdf_params"] = {k: v for k, v in pdf_params.items() if k not in {"reset", "password_env"}}
     # Timings are receipts, not part of physical source or index identity.
     stable = json.loads(json.dumps(index, ensure_ascii=False))
     for doc in stable["documents"]:

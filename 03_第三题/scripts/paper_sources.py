@@ -159,8 +159,11 @@ def docx(path):
             rows = [["\n".join(paragraph(p) for p in c.findall(word + "p"))
                      for c in r.findall(word + "tc")] for r in node.findall(word + "tr")]
             complex_cells = any(tag(n) in {"gridSpan", "vMerge", "hMerge"} for n in node.iter())
+            caption = node.find("./" + word + "tblPr/" + word + "tblCaption")
+            label = caption.get(word + "val") if caption is not None else None
             records.append(piece(table_text(rows), position=position, kind="table",
-                                 rows=rows, cells_review=complex_cells))
+                                 rows=rows, cells_review=complex_cells,
+                                 **({"label": label, "caption": label} if label else {})))
     return records
 
 

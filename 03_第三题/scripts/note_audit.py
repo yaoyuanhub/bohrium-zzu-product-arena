@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import sys
 from source_index import norm, read_json, write_json
-from study_views import knowledge_lines, knowledge_views, references, standard_fields
+from study_views import canonical_fields, knowledge_lines, knowledge_views, references, standard_fields
 from pdf_tables import cell_match
 
 
@@ -128,6 +128,10 @@ def check_cell(block, cell):
         rows = [line.strip().strip("|").split("|")
                 for line in block["text"].splitlines() if "|" in line]
     rows = [[norm(v) for v in row] for row in rows]
+    if any(k in cell and cell[k] not in ("", None) for k in ("group", "sample_n", "footnote")):
+        return False
+    if any(k in cell and str(cell[k]) != str(block.get(k, "")) for k in ("label", "pdf_page")):
+        return False
     column, row_key, value = (norm(str(cell[k])) for k in ("column", "row", "value"))
     headers = [(i, row) for i, row in enumerate(rows) if column in row]
     if len(headers) != 1:
@@ -423,9 +427,10 @@ def make_views(idx, ledger):
                     if b.get("caption"):
                         rec["table_caption"] = b["caption"]
             doc = docs[ev["doc"] if "visual" in ev else b["doc"]]
+            rec["file"] = doc.get("original_file", doc["file"])
             rec["document_id"] = doc["id"]
             if doc.get("sha256"):
-                rec["sha256"] = doc["sha256"]
+                rec["sha256"] = doc.get("original_sha256", doc["sha256"])
             key = json.dumps(rec, ensure_ascii=False, sort_keys=True)
             if key not in sources:
                 sources[key] = dict(rec, id="E%03d" % (len(sources) + 1))
@@ -450,12 +455,16 @@ def make_views(idx, ledger):
             if item["verification"] == "indexed":
                 item["verification"] = "reviewed"
     standard = standard_fields(ledger, by_id, sources.values())
+    canonical = canonical_fields(standard, by_id, ledger.get("_reviewed"))
+    for section in sections.values():
+        section.setdefault("reading_status", "recorded" if section["notes"] else "unreviewed")
     identity = ledger.get("identity", {})
     limitations = [dict(item) for field, items in fields.items()
                    if field.casefold() in {"局限", "限制", "适用边界", "limitations", "limits"}
                    for item in items]
     return {"paper_card": {"title": ledger["title"], "identity": identity,
-                           "fields": fields, "term_index": terms, "questions": answers, "standard_fields": standard},
+                           "fields": fields, "term_index": terms, "questions": answers, "standard_fields": standard,
+                           "canonical_fields": canonical},
             "answers": answers, "knowledge_points": knowledge,
             "citation_metadata": dict(identity, title=identity.get("title", ledger["title"])),
             "limitations": [*limitations, *ledger.get("gaps", [])],

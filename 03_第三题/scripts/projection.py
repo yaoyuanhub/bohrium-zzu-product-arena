@@ -1,5 +1,6 @@
 """Conservative aliases and stage defaults for case-owned result contracts."""
 from case_output import contradicts_completion, is_partial, schema_contract
+from study_views import CANONICAL_SLOTS
 
 
 ALIASES = {
@@ -16,6 +17,29 @@ ALIASES = {
 }
 KINDS = {"object": dict, "array": list, "string": str, "boolean": bool,
          "number": (int, float), "integer": int, "null": type(None)}
+SCIENCE_ALIASES = {
+    "main_findings": "key_findings", "findings": "key_findings",
+    "study_question": "research_question", "data_summary": "data_and_materials",
+    "methods": "methodology_and_conditions", "assumptions": "premises_and_assumptions",
+}
+
+
+def resolve_rule(contract, rule):
+    seen = set()
+    while isinstance(rule, dict) and isinstance(rule.get("$ref"), str):
+        ref = rule["$ref"]
+        if not ref.startswith("#/") or ref in seen:
+            break
+        seen.add(ref)
+        target = contract
+        for part in ref[2:].split("/"):
+            if not isinstance(target, dict):
+                return rule
+            target = target.get(part.replace("~1", "/").replace("~0", "~"))
+        if not isinstance(target, dict):
+            return rule
+        rule = dict(target, **{k: v for k, v in rule.items() if k != "$ref"})
+    return rule
 
 
 def field_rule(contract, key):
@@ -31,7 +55,7 @@ def field_rule(contract, key):
         seen.add(id(node))
         prop = node.get("properties", {}).get(key)
         if prop is not None:
-            return prop
+            return resolve_rule(contract, prop)
         ref = node.get("$ref")
         if isinstance(ref, str) and ref.startswith("#/"):
             target = contract
@@ -47,15 +71,48 @@ def field_rule(contract, key):
     return find(contract)
 
 
-def shape(value, rule):
-    if not isinstance(value, dict) or not isinstance(rule, dict):
+def shape(value, rule, contract=None):
+    rule = resolve_rule(contract, rule) if contract is not None else rule
+    if not isinstance(rule, dict):
+        return value
+    if isinstance(value, list) and isinstance(rule.get("items"), dict):
+        return [shape(item, rule["items"], contract) for item in value]
+    if not isinstance(value, dict):
         return value
     fields = rule.get("properties", {})
-    if not fields:
-        return value
-    if rule.get("additionalProperties") is False:
-        return {key: item for key, item in value.items() if key in fields}
-    return value
+    return {key: shape(item, fields.get(key), contract) for key, item in value.items()
+            if key in fields or rule.get("additionalProperties") is not False}
+
+
+def typed_science(slot, rule, contract, checkpoint):
+    rule = resolve_rule(contract, rule)
+    kind = rule.get("type") if isinstance(rule, dict) else rule
+    if isinstance(kind, list):
+        if checkpoint and "null" in kind:
+            return None
+        kind = next((item for item in kind if item in {"string", "object", "array"}), None)
+    statements = slot.get("statements", [])
+    if kind == "string":
+        return " ".join(item["text"] for item in statements)
+    if kind == "array":
+        items = resolve_rule(contract, rule.get("items", {})) if isinstance(rule, dict) else {}
+        if isinstance(items, dict) and items.get("type") == "string":
+            return [item["text"] for item in statements]
+        return [shape(item, items, contract) for item in statements]
+    if kind == "object":
+        props = rule.get("properties", {}) if isinstance(rule, dict) else {}
+        values = dict(slot)
+        values["statements"] = typed_science(slot, props.get("statements", "array"), contract, checkpoint)
+        values["text"] = typed_science(slot, "string", contract, checkpoint)
+        values["items"] = typed_science(slot, props.get("items", "array"), contract, checkpoint)
+        if checkpoint:
+            values.update(status="pending", scope="", claims=[], sources=[], locators=[], verification="pending")
+        if props:
+            return shape({key: values[key] for key in props if key in values}, rule, contract)
+        return slot
+    if kind == "null" and not statements:
+        return None
+    return statements
 
 
 def stage_status(rule, complete):
@@ -80,9 +137,21 @@ def stage_status(rule, complete):
 
 def project_defaults(defaults, contract, wanted, complete, checkpoint):
     result = {}
-    card_placeholders = {"title": "", "identity": {}, "fields": {}, "term_index": {}, "questions": [], "standard_fields": {}}
+    card_placeholders = {"title": "", "identity": {}, "fields": {}, "term_index": {}, "questions": [],
+                         "standard_fields": {}, "canonical_fields": {}}
+    card = defaults.get("paper_card", {})
     for key in sorted(wanted):
         rule = field_rule(contract, key)
+        science = SCIENCE_ALIASES.get(key, key)
+        if science in CANONICAL_SLOTS:
+            result[key] = typed_science(card.get("canonical_fields", {}).get(science, {}),
+                                        rule, contract, checkpoint)
+            continue
+        if key in {"title", "paper_title", "article_title", "abstract", "paper_abstract"}:
+            value = (card.get("title", "") if "title" in key else
+                     defaults.get("__abstract") or card.get("identity", {}).get("abstract", ""))
+            result[key] = value
+            continue
         canonical = key if key in defaults else ALIASES.get(key)
         if key == "status" or canonical == "status":
             result[key] = stage_status(rule, complete)
@@ -101,7 +170,7 @@ def project_defaults(defaults, contract, wanted, complete, checkpoint):
         if checkpoint and canonical == "citation_metadata" and isinstance(rule, dict):
             recognized = {"title": "", "authors": [], "year": None, "doi": "", "version": ""}
             value = {name: recognized[name] for name in rule.get("required", []) if name in recognized}
-        result[key] = shape(value, rule)
+        result[key] = shape(value, rule, contract)
     return result
 
 
@@ -128,6 +197,7 @@ def audit_fields(contract, wanted, fields, complete, accepted, errors):
         return "result" + "".join("[%d]" % part if isinstance(part, int) else "." + part for part in path)
 
     def walk(value, path, rule, present):
+        rule = resolve_rule(contract, rule)
         name = path_text(path)
         empty = present and (value is None or value == "" or value == [] or value == {})
         disposition = "substantive" if present else "not_configured"
