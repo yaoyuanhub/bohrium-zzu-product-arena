@@ -108,7 +108,8 @@ SCHEMAS = {
                 disposition=choices("open", "addressed", "accepted_limit"), must_fix=BOOL))), 3)),
     "revision_log": record(
         case_id=TEXT, changes=array(record(id=ID, location=TEXT, before=STRING,
-            after=STRING, reason=TEXT, evidence=IDS, review_issues=IDS)),
+            after=STRING, reason=TEXT, evidence=IDS, review_issues=IDS,
+            optional={"supersedes": IDS})),
         uncertainties=array(record(id=ID, affected=TEXT, checked=IDS, missing=TEXT, consequence=TEXT))),
     "delivery": record(
         case_id=TEXT, status=STATUS, result={"type": "object"},

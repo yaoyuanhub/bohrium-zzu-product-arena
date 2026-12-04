@@ -1,10 +1,12 @@
 """Checks for the evidence, literature comparison and scientific argument graph."""
 from collections import Counter
+from bisect import bisect_right
 import json
 import re
 
-from primitives import (check_citations, check_metadata, check_value, citation_registry,
-                        citation_tokens, load, local_file, norm, pointer_value, uncovered_signals)
+from primitives import (check_citations, check_metadata, check_value, citation_occurrences,
+                        citation_registry, citation_tokens, load, local_file, manuscript_body,
+                        norm, pointer_value, uncovered_signals)
 
 TEXT_SUFFIXES = {".md", ".txt", ".csv", ".tsv", ".tex", ".bib", ".xml", ".html", ".yaml", ".yml", ".jsonl", ".rst"}
 
@@ -32,6 +34,30 @@ def source_text(path, selector, cache):
             raise ValueError("invalid source line range")
         value = "\n".join(lines[start - 1:stop])
     return value
+
+
+def complete_evidence(ledger, input_root):
+    """Fill only metadata scope and excerpts recoverable from a supplied original."""
+    papers = {paper.get("id"): paper for paper in ledger.get("papers", [])}
+    cache = {}
+    for entry in ledger.get("evidence", []):
+        scope = entry.get("scope", "")
+        if entry.get("kind") == "metadata" and isinstance(scope, str) and not scope.strip():
+            entry["scope"] = "Bibliographic identification only"
+        if entry.get("quote", "") != "":
+            continue
+        location = entry.get("location", {})
+        key = entry.get("id", "evidence entry")
+        if not ("lines" in location or location.get("pointer")) or "extract" in location:
+            raise ValueError(f"{key}: supply a quote or a precise locator in an original text or JSON file")
+        paper = papers.get(entry.get("paper"), {})
+        path = local_file(input_root, paper.get("path"))
+        if path.suffix.lower() not in TEXT_SUFFIXES | {".json"}:
+            raise ValueError(f"{key}: read the original binary or extract and supply its observed quote")
+        quote = source_text(path, location, cache)
+        if not quote.strip() or len(quote) > 1000:
+            raise ValueError(f"{key}: choose a smaller nonempty original span or give an exact excerpt")
+        entry["quote"] = quote
 
 
 class ArgumentGraph:
@@ -89,7 +115,7 @@ class ArgumentGraph:
                   f"{at}: evidence attributed to the wrong version or work")
         return refs
 
-    def sources(self, manuscript=None):
+    def sources(self, manuscript=None, locations=None):
         paths, identities, versions = {}, {}, set()
         v4_sources, v4_anchors = {}, {}
         materials = set(self.data["task_spec"]["materials"])
@@ -175,12 +201,22 @@ class ArgumentGraph:
                 check_value(cid, binding, span, claim["evidence"], v4_anchors, self.errors)
             if self.status == "complete" and refs and not any(row["id"] in self.checked_evidence for row in refs):
                 self.review.append(f"{cid}: all links need independent original-file inspection")
-        head = r"(?im)^\s*(?:#{1,6}\s*)?(?:参考文献|references|bibliography)\s*[:：]?\s*$"
-        body = re.split(head, manuscript, maxsplit=1)[0]
-        registered_claims = {token for row in self.claims.values()
-                             for token in citation_tokens(row.get("span", ""), registry)}
-        for token in dict.fromkeys(citation_tokens(body, registry)):
-            self.need(token in registered_claims, f"citation outside evidence mapping: {token[1]}")
+        body = manuscript_body(manuscript)
+        if locations is not None and self.mode in {"full", "introduction", "related", "position"}:
+            starts = sorted(locations.values())
+            ends = {start: start + len(self.claims[cid]["span"]) for cid, start in locations.items()}
+            outside = set()
+            for start, end, style, token in citation_occurrences(body, registry):
+                index = bisect_right(starts, start) - 1
+                if index < 0 or end > ends[starts[index]]:
+                    outside.add((body.count("\n", 0, start) + 1, style, token))
+            for line, style, token in sorted(outside):
+                self.errors.append(f"line {line}: citation outside evidence mapping ({style}): {token}")
+        else:
+            registered_claims = {token for row in self.claims.values()
+                                 for token in citation_tokens(row.get("span", ""), registry)}
+            for token in dict.fromkeys(citation_tokens(body, registry)):
+                self.need(token in registered_claims, f"citation outside evidence mapping: {token[1]}")
         self.review.extend(uncovered_signals(manuscript, self.claims))
 
     def brief(self):
@@ -343,8 +379,8 @@ class ArgumentGraph:
             if self.mode in {"full", "introduction", "position"}:
                 self.need(bool(self.contributions), "argument_map: contribution mapping missing")
 
-    def run(self, manuscript=None):
-        self.sources(manuscript)
+    def run(self, manuscript=None, locations=None):
+        self.sources(manuscript, locations)
         self.brief()
         self.comparison()
         self.challenge()

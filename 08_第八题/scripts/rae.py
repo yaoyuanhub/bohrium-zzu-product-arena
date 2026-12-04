@@ -8,17 +8,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from bisect import bisect_right
 from pathlib import Path
 
-from graph import ArgumentGraph, TEXT_SUFFIXES, source_text
-from primitives import bind_slot, clean_draft, load, local_file, norm, pointer_value, publish
+from drafting import draft_brief, first_draft_readback
+from graph import ArgumentGraph, TEXT_SUFFIXES, complete_evidence, source_text
+from primitives import bind_slot, clean_draft, load, local_file, manuscript_body, norm, pointer_value, publish
 from schema import MODES, SCHEMAS, TRACKS, contract_validate, validate
 
 OUTLINE_MODES = {"full", "introduction", "related", "position"}
 GAP_MODES = OUTLINE_MODES - {"related"}
-PHASES = ("evidence", "checkpoint", "argument", "draft", "final")
-REF_HEADING = r"(?im)^\s*(?:#{1,6}\s*)?(?:参考文献|references|bibliography)\s*[:：]?\s*$"
+PHASES = ("evidence", "argument", "manuscript", "draft", "final")
 OUTPUT_RECORDS = ("evidence_ledger", "revision_log", "review_report",
                   "comparison_matrix", "gap_analysis", "argument_map")
 
@@ -59,24 +58,19 @@ def inspect(args):
     emit({"case_id": case["case_id"], "explicit_mode": explicit_mode(case),
           "task_file": "task.md" if task.is_file() else None,
           "embedded_task": case.get("task"), "output_contract": case.get("output_contract"),
+          "required_artifacts": case.get("required_artifacts", []),
           "files": files})
 
 
 def index_material(args):
     path = local_file(args.input, args.path)
     suffix = path.suffix.lower()
-    extract_name = args.extract or args.from_extract
-    if extract_name and (suffix != ".pdf" or Path(extract_name).name != extract_name
-                         or "/" in extract_name or "\\" in extract_name or not extract_name.endswith(".txt")):
-        raise ValueError("PDF extract requires a plain .txt filename in the work directory")
-    if args.from_extract:
-        contents = local_file(args.work, args.from_extract).read_text(encoding="utf-8-sig")
-        if not contents.strip():
-            raise ValueError("empty PDF extract; use the readable original page or try rendering/OCR")
-    elif args.extract:
+    if suffix == ".pdf" and args.extract:
         tool = shutil.which("pdftotext")
         if not tool:
             raise ValueError("pdftotext unavailable; use native PDF reader and provide original page references")
+        if Path(args.extract).name != args.extract or not args.extract.endswith(".txt"):
+            raise ValueError("extract must be a plain .txt filename in the work directory")
         converted = subprocess.run([tool, "-layout", "-enc", "UTF-8", str(path), "-"],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=45)
         contents = converted.stdout.decode("utf-8")
@@ -89,33 +83,21 @@ def index_material(args):
     else:
         raise ValueError("Use the available native reader for this format")
     terms = [term.casefold() for term in args.term]
-    if not terms and args.page is None:
-        raise ValueError("supply a search term with --term or select a page with --page")
+    if not terms:
+        raise ValueError("supply a concept, alternative terminology, or section name with --term")
     if not 1 <= args.limit <= 80 or not 0 <= args.context <= 5:
         raise ValueError("limit must be 1..80 and context 0..5")
-    pages = contents.split("\f")
-    if len(pages) > 1 and not pages[-1].strip():
-        pages.pop()
-    if args.page is not None and not 1 <= args.page <= len(pages):
-        raise ValueError(f"page must be in 1..{len(pages)}")
-    if args.after_line < 0 or (args.after_line and args.page is None):
-        raise ValueError("--after-line is a nonnegative cursor used with --page")
-    selection = enumerate(pages, 1) if args.page is None else [(args.page, pages[args.page - 1])]
     hits = []
-    for page, value in selection:
+    for page, value in enumerate(contents.split("\f"), 1):
         lines = value.splitlines()
-        for index, line in enumerate(lines[args.after_line:], args.after_line):
-            if terms and not any(term in line.casefold() for term in terms):
-                continue
-            context = args.context if terms else 0
-            start = max(0, index - context)
-            stop = min(len(lines), index + context + 1)
-            hits.append({"page": page, "line": index + 1, "lines": [start + 1, stop],
-                         "text": "\n".join(lines[start:stop])[:1400]})
-    shown = hits[:args.limit]
-    next_line = shown[-1]["line"] if args.page is not None and len(hits) > len(shown) else None
-    emit({"path": args.path, "extract": extract_name, "terms": args.term, "page_count": len(pages),
-          "next_after_line": next_line, "matches": shown, "total_hits": len(hits)})
+        for index, line in enumerate(lines):
+            if any(term in line.casefold() for term in terms):
+                start = max(0, index - args.context)
+                stop = min(len(lines), index + args.context + 1)
+                hits.append({"page": page, "line": index + 1, "lines": [start + 1, stop],
+                             "text": "\n".join(lines[start:stop])[:1400]})
+    emit({"path": args.path, "extract": args.extract, "terms": args.term,
+          "matches": hits[:args.limit], "total_hits": len(hits)})
 
 
 def records(args, phase):
@@ -128,11 +110,11 @@ def records(args, phase):
     if explicit_mode(case) and explicit_mode(case) != mode:
         raise ValueError("task_spec mode conflicts with the explicit case task_mode")
     expected = {"task_spec", "research_brief", "evidence_ledger"}
-    if phase in {"argument", "draft", "final"} and mode in OUTLINE_MODES:
+    if phase != "evidence" and mode in OUTLINE_MODES:
         expected.update(("comparison_matrix", "argument_map"))
         if mode in GAP_MODES:
             expected.add("gap_analysis")
-    if phase in {"checkpoint", "draft", "final"}:
+    if phase in {"draft", "final"}:
         expected.update(("delivery", "revision_log"))
     if phase == "final":
         expected.add("review_report")
@@ -143,6 +125,8 @@ def records(args, phase):
             errors.append(f"{name}.json is required for {mode}/{phase}")
             continue
         instance = load(file)
+        if name == "evidence_ledger":
+            complete_evidence(instance, args.input)
         errors.extend(validate(instance, SCHEMAS[name], name))
         data[name] = instance
     if errors:
@@ -153,9 +137,9 @@ def records(args, phase):
     return case, data
 
 
-def constraints(graph, manuscript, checkpoint=False):
+def constraints(graph, manuscript):
     spec = graph.data["task_spec"]
-    body = re.split(REF_HEADING, manuscript, maxsplit=1)[0]
+    body = manuscript_body(manuscript)
     limits = spec["length"]
     unit = limits["unit"]
     graph.need(limits["minimum"] <= limits["maximum"], "task_spec: inconsistent length limits")
@@ -167,12 +151,11 @@ def constraints(graph, manuscript, checkpoint=False):
         count = {"words": lambda: len(re.findall(r"\b\w+(?:[-’']\w+)*\b", target)),
                  "han": lambda: len(re.findall(r"[\u3400-\u9fff]", target)),
                  "characters": lambda: len(target.strip())}[unit]()
-        minimum = 0 if checkpoint else limits["minimum"]
-        graph.need(minimum <= count <= limits["maximum"],
+        graph.need(limits["minimum"] <= count <= limits["maximum"],
                    f"task_spec: {count} {unit} outside declared range")
     for heading in spec.get("required_headings", []):
         headings = re.findall(r"(?m)^\s*#{1,6}[ \t]+(.+)$", manuscript)
-        graph.need(checkpoint or heading in headings, f"task_spec: required heading absent: {heading}")
+        graph.need(heading in headings, f"task_spec: required heading absent: {heading}")
     scope = spec.get("original_scope")
     expected = source_text(local_file(graph.input, scope["source"]), scope, graph.cache) if scope else ""
     placeholders = {}
@@ -233,12 +216,24 @@ def reviews(graph, manuscript):
                 if issue["disposition"] == "addressed":
                     graph.need(any(key in row["review_issues"] for row in log.values()),
                                f"{key}: addressed issue missing from revision_log")
+    earlier, superseded = {}, set()
     for key, row in log.items():
         graph.links(row["evidence"], graph.evidence, key)
         if report:
             graph.links(row["review_issues"], issues, key)
-        graph.need(not row["after"] or row["after"] in manuscript, f"{key}: revised span absent from current draft")
+        for old_id in row.get("supersedes", []):
+            old = earlier.get(old_id)
+            before = norm(row["before"])
+            replaced = norm(old["after"]) if old else ""
+            if before and replaced and (replaced.count(before) == 1 or before.count(replaced) == 1):
+                superseded.add(old_id)
+            else:
+                graph.errors.append(f"{key}: supersedes must reference earlier changed text that overlaps before: {old_id}")
+        earlier[key] = row
         graph.need(bool(row["before"] != row["after"]), f"{key}: no-op change entry")
+    for key, row in log.items():
+        graph.need(key in superseded or not row["after"] or row["after"] in manuscript,
+                   f"{key}: revised span absent from current draft")
     for key, row in uncertain.items():
         graph.links(row["checked"], graph.evidence, key)
     if graph.status != "complete":
@@ -247,30 +242,27 @@ def reviews(graph, manuscript):
 
 def draft_and_data(args, phase, locations=None):
     case, data = records(args, phase)
-    if phase not in {"checkpoint", "draft", "final"}:
+    if phase not in {"manuscript", "draft", "final"}:
         return case, data, None, data["task_spec"].get("status", "complete")
-    delivery = data["delivery"]
+    status = data.get("delivery", {}).get("status", data["task_spec"].get("status", "complete"))
     manuscript, spans = clean_draft((args.work / "marked.md").read_text(encoding="utf-8-sig"), locations)
     claims = data["evidence_ledger"]["claims"]
     if set(spans) != {row["id"] for row in claims}:
         raise ValueError("marked spans and ledger claim IDs must match exactly")
     for row in claims:
         row["span"] = spans[row["id"]]
-    return case, data, manuscript, delivery["status"]
+    return case, data, manuscript, status
 
 
 def verify(args, phase):
-    case, data, manuscript, status = draft_and_data(args, phase)
+    locations = {}
+    case, data, manuscript, status = draft_and_data(args, phase, locations)
     graph = ArgumentGraph(data, args.input, args.work, status)
-    errors, notes = graph.run(manuscript)
+    errors, notes = graph.run(manuscript, locations)
     result = None
     if manuscript is not None:
-        checkpoint = phase == "checkpoint"
-        if checkpoint:
-            graph.need(graph.mode in OUTLINE_MODES, "checkpoint is for drafting and positioning tasks")
-            graph.need(status == "partial", "checkpoint requires partial status")
-            graph.need(bool(graph.claims), "checkpoint requires at least one evidence-linked manuscript claim")
-        constraints(graph, manuscript, checkpoint)
+        constraints(graph, manuscript)
+    if manuscript is not None and phase != "manuscript":
         reviews(graph, manuscript)
         delivery = data["delivery"]
         result = delivery["result"]
@@ -283,7 +275,8 @@ def verify(args, phase):
         for item in additions:
             if Path(item).name != item or "/" in item or "\\" in item or item in outputs:
                 raise ValueError("artifact filename reserved or not a plain file: " + item)
-            local_file(args.work, item)
+            path = local_file(args.work, item)
+            graph.need(path.stat().st_size > 0, f"artifact is empty: {item}")
         values = {"manuscript": manuscript, "artifact": name, "sources": data["evidence_ledger"]["papers"],
                   "evidence_ledger": data["evidence_ledger"], "changes": data["revision_log"]["changes"],
                   "uncertainties": data["revision_log"]["uncertainties"]}
@@ -310,58 +303,61 @@ def verify(args, phase):
               "errors": errors, "manual_checks": list(dict.fromkeys(notes))}
     if manuscript is not None:
         report["draft_sha256"] = digest(manuscript)
+    if report["valid"] and getattr(args, "readback", False):
+        report["readback"] = first_draft_readback(data, manuscript, locations)
     return report, data, manuscript, result
 
 
-def review_claims(data, manuscript, locations, track):
-    ledger = data["evidence_ledger"]
-    evidence = {row["id"]: row for row in ledger["evidence"]}
-    papers = {row["id"]: row for row in ledger["papers"]}
-    line_breaks = [m.start() for m in re.finditer("\n", manuscript)]
-    compare_ids = {cid for row in data.get("argument_map", {}).get("outline", [])
-                   if row["role"] == "comparison" for cid in row["claims"]}
-    rows, excerpts = [], {}
-    for claim in ledger["claims"]:
-        key, span = claim["id"], claim["span"]
-        anchors = [evidence[eid] for eid in claim["evidence"] if eid in evidence]
-        if track == "argument" and not (key in compare_ids or claim["role"] in
-                                       {"comparison", "gap", "contribution", "prior"}):
-            continue
-        quantified = re.sub(r"\[\d+(?:[\s,–-]+\d+)*\]", "", span)
-        has_number = bool(re.search(r"(?i)\d|\b(?:half|twice|percent|proportion|ratio)\b|半数|比率|倍", quantified))
-        first = locations[key]
-        lines = [bisect_right(line_breaks, first - 1) + 1,
-                 bisect_right(line_breaks, first + len(span) - 2) + 1]
-        rows.append({"id": key, "lines": lines, "role": claim["role"], "text": span,
-                     "quantitative_readback": has_number or bool(claim.get("values"))
-                     or any("metric" in a for a in anchors), "evidence": claim["evidence"]})
-        for anchor in anchors:
-            paper = papers.get(anchor["paper"], {})
-            excerpts[anchor["id"]] = {"source": paper.get("path"), "work": paper.get("work"),
-                                     "version": paper.get("version"), "access": paper.get("access"),
-                                     "location": anchor["location"], "excerpt": anchor["quote"][:800],
-                                     "excerpt_truncated": len(anchor["quote"]) > 800,
-                                     "declared_conditions": anchor["conditions"],
-                                     "declared_scope": anchor["scope"], "declared_metric": anchor.get("metric")}
-    return {"claims": sorted(rows, key=lambda row: locations[row["id"]]), "source_excerpts": excerpts}
+def compose_packet(args):
+    report, data, _, _ = verify(args, "argument")
+    if report["valid"] and data["task_spec"]["mode"] not in OUTLINE_MODES:
+        raise ValueError("compose is for drafting and positioning; use the bounded task route")
+    if report["valid"]:
+        report["drafting_brief"] = draft_brief(data, args.section)
+    emit(report)
+    return int(not report["valid"])
 
 
 def review_packet(args):
     locations = {}
-    case, data, manuscript, _ = draft_and_data(args, "draft", locations)
+    case, data, manuscript, _ = draft_and_data(args, "manuscript", locations)
     task = data["task_spec"]
     guide = Path(__file__).resolve().parents[1] / "references" / "review.md"
-    packet = {"track": args.track, "case_id": case["case_id"], "draft_sha256": digest(manuscript),
+    if args.claim:
+        ledger = data["evidence_ledger"]
+        claims = {row["id"]: row for row in ledger["claims"]}
+        evidence = {row["id"]: row for row in ledger["evidence"]}
+        papers = {row["id"]: row for row in ledger["papers"]}
+        selected, excerpts = [], {}
+        for cid in dict.fromkeys(args.claim):
+            if cid not in claims:
+                raise ValueError(f"unknown manuscript claim: {cid}")
+            claim = claims[cid]
+            start = locations[cid]
+            line = manuscript.count("\n", 0, start) + 1
+            selected.append({"id": cid, "lines": [line, line + claim["span"].count("\n")],
+                             "text": claim["span"], "evidence": claim["evidence"]})
+            for eid in claim["evidence"]:
+                anchor = evidence[eid]
+                paper = papers[anchor["paper"]]
+                excerpts[eid] = {"path": paper["path"], "version": paper["version"],
+                                 "location": anchor["location"], "excerpt": anchor["quote"],
+                                 "metric": anchor.get("metric")}
+        emit({"track": args.track, "case_id": case["case_id"], "draft_sha256": digest(manuscript),
+              "claims": selected, "source_excerpts": excerpts})
+        return
+    emit({"track": args.track, "case_id": case["case_id"], "draft_sha256": digest(manuscript),
           "review_protocol": str(guide), "original_inputs": [str(args.input / p) for p in task["materials"]],
           "task": str(args.input / "task.md") if (args.input / "task.md").is_file() else case.get("task"),
-          "case_contract": case.get("output_contract"), "manuscript": manuscript}
-    if args.track in {"argument", "scientific"}:
-        packet["readback"] = review_claims(data, manuscript, locations, args.track)
-    emit(packet)
+          "case_contract": case.get("output_contract"), "manuscript": manuscript})
 
 
-def build(args, phase="final"):
-    report, data, manuscript, result = verify(args, phase)
+def build(args):
+    report, data, manuscript, result = verify(args, "draft" if args.partial else "final")
+    if args.partial and (data["delivery"]["status"] != "partial"
+                         or not data["evidence_ledger"]["claims"]):
+        report["errors"].append("partial publication requires partial status and substantive marked claims")
+        report["valid"] = False
     if not report["valid"]:
         emit(report)
         return 1
@@ -376,10 +372,9 @@ def build(args, phase="final"):
         additions = data["delivery"].get("artifacts", [])
         for name in additions:
             shutil.copyfile(args.work / name, stage / name)
-        names = sorted(p.name for p in stage.iterdir() if p.name != "result.json")
-        names.append("result.json")
-        if phase == "checkpoint" and any((args.out / name).exists() for name in names):
-            raise ValueError("checkpoint would overwrite a deliverable; use the existing output and continue in work")
+        names = sorted(p.name for p in stage.iterdir() if p.name != "result.json") + ["result.json"]
+        if args.partial and any((args.out / name).exists() for name in names):
+            raise ValueError("partial publication would replace existing output")
         publish(stage, args.out, names)
     emit(report)
     return 0
@@ -388,29 +383,30 @@ def build(args, phase="final"):
 def main():
     router = argparse.ArgumentParser(description=__doc__)
     sub = router.add_subparsers(dest="command", required=True)
-    for command in ("inspect", "index", "check", "review-packet", "checkpoint", "build"):
+    for command in ("inspect", "index", "check", "compose", "review-packet", "build"):
         parser = sub.add_parser(command)
         parser.add_argument("--input", type=Path, default=Path("/input"))
         parser.add_argument("--case", type=Path)
         parser.add_argument("--work", type=Path, default=Path("/app/work"))
-        if command in {"check", "checkpoint", "build"}:
+        if command in {"check", "build"}:
             parser.add_argument("--name", default="manuscript.md")
         if command == "check":
             parser.add_argument("--phase", choices=PHASES, default="final")
-        if command in {"checkpoint", "build"}:
+            parser.add_argument("--readback", action="store_true", help="show focused comparisons with original evidence for a draft")
+        if command == "compose":
+            parser.add_argument("--section", choices=("introduction", "related", "position"))
+        if command == "build":
             parser.add_argument("--out", type=Path, default=Path("/app/output"))
+            parser.add_argument("--partial", action="store_true", help="publish a validated partial draft")
         if command == "review-packet":
             parser.add_argument("track", choices=TRACKS)
+            parser.add_argument("--claim", action="append", help="show only the selected claim and its excerpts")
         if command == "index":
             parser.add_argument("path")
             parser.add_argument("--term", action="append", default=[])
             parser.add_argument("--limit", type=int, default=30)
             parser.add_argument("--context", type=int, default=1)
-            parser.add_argument("--page", type=int)
-            parser.add_argument("--after-line", type=int, default=0)
-            extract = parser.add_mutually_exclusive_group()
-            extract.add_argument("--extract")
-            extract.add_argument("--from-extract")
+            parser.add_argument("--extract")
     args = router.parse_args()
     args.case = args.case or args.input / "case.json"
     try:
@@ -420,12 +416,14 @@ def main():
             return inspect(args)
         if args.command == "index":
             return index_material(args)
+        if args.command == "compose":
+            return compose_packet(args)
         if args.command == "review-packet":
             return review_packet(args)
         if args.command == "build":
             return build(args)
-        if args.command == "checkpoint":
-            return build(args, "checkpoint")
+        if args.readback and args.phase not in {"manuscript", "draft"}:
+            raise ValueError("--readback requires check --phase manuscript or draft")
         report, _, _, _ = verify(args, args.phase)
         emit(report)
         return int(not report["valid"])

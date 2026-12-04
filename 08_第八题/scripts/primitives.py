@@ -35,10 +35,19 @@ def pointer_value(data, pointer):
             data = data[key]
     return data
 
+REFERENCES = re.compile(
+    r"(?im)^[ \t]*(?:(?:#{1,6}[ \t]*)?(?:参考文献|references|bibliography)[ \t]*[:：]?[ \t]*$"
+    r"|\\(?:begin\{thebibliography\}|printbibliography\b|bibliography\{))"
+)
+
+
+def manuscript_body(text):
+    return REFERENCES.split(text, maxsplit=1)[0]
+
+
 def uncovered_signals(draft_text, claims):
     """Flag claim-like wording in the body which has no mapped draft span."""
-    heading = r"(?im)^\s*(?:#{1,6}\s*)?(?:参考文献|references|bibliography)\s*[:：]?\s*$"
-    body = norm(re.split(heading, draft_text, maxsplit=1)[0])
+    body = norm(manuscript_body(draft_text))
     covered = bytearray(len(body))
     for claim in claims.values():
         span = norm(claim.get("span", ""))
@@ -49,6 +58,23 @@ def uncovered_signals(draft_text, claims):
     return ["Unmapped numeric or strong claim; check: " +
             body[max(0, m.start()-14):min(len(body), m.end()+16)]
             for m in re.finditer(signals, body, re.I) if not covered[m.start()]]
+
+def author_in_text(author, text):
+    """Accept the complete name in natural or comma-inverted ordering."""
+    name = norm(author).casefold()
+    if name in text:
+        return True
+    if "," in name:
+        family, given = (part.strip() for part in name.split(",", 1))
+        return bool(family and given and f"{given} {family}" in text)
+    parts = name.split()
+    for index in range(1, len(parts)):
+        given, family = " ".join(parts[:index]), " ".join(parts[index:])
+        inverted = re.escape(family) + r",\s*" + re.escape(given)
+        if re.search(r"(?<!\w)" + inverted + r"(?!\w)", text):
+            return True
+    return False
+
 
 def check_metadata(sid, source, anchors, errors, review):
     aid = source.get("metadata_anchor")
@@ -61,15 +87,18 @@ def check_metadata(sid, source, anchors, errors, review):
         errors.append("%s: bibliography anchor does not belong to this source" % sid)
         return
     quote = norm(anchor.get("quote", "")).casefold()
+    bib = norm(source.get("bib", "")).casefold()
     for field in ("author", "year", "title", "venue", "doi"):
         value = source.get(field)
         if value is None:
             continue
         literals = value if isinstance(value, list) else [value]
         for item in literals:
-            if norm(item).casefold() not in quote:
+            found = author_in_text(item, quote) if field == "author" else norm(item).casefold() in quote
+            present = author_in_text(item, bib) if field == "author" else norm(item).casefold() in bib
+            if not found:
                 errors.append("%s: %s missing from original bibliography excerpt" % (sid, field))
-            elif source.get("bib") and norm(item).casefold() not in norm(source["bib"]).casefold():
+            elif bib and not present:
                 review.append("%s: check %s rendering in the selected citation style" % (sid, field))
 
 def citation_registry(sources, errors):
@@ -95,11 +124,11 @@ def citation_registry(sources, errors):
                 errors.append("ambiguous citation %s: %s and %s" % (token, prior, sid))
     return registry
 
-def citation_tokens(text, registry):
-    # Avoid treating a bracketed interval inside inline math as a numeric citation.
-    text = re.sub(r"\$[^$\n]+\$|\\\(.*?\\\)", " ", text)
+def citation_occurrences(text, registry):
+    """Locate individual citation tokens while retaining character offsets."""
+    masked = re.sub(r"\$[^$\n]+\$|\\\(.*?\\\)", lambda m: " " * len(m[0]), text)
     if registry["number"]:
-        for block in re.finditer(r"[\[［]([0-9,\s，–—-]+)[\]］]", text):
+        for block in re.finditer(r"[\[［]([0-9,\s，–—-]+)[\]］]", masked):
             for part in re.split("[,，]", block.group(1)):
                 endpoints = re.fullmatch(r"\s*(\d+)(?:\s*[-–—]\s*(\d+))?\s*", part)
                 if not endpoints:
@@ -107,18 +136,25 @@ def citation_tokens(text, registry):
                 start = int(endpoints[1])
                 end = int(endpoints[2] or start)
                 if start > end or end - start > 250:
-                    yield "number", part.strip()
+                    yield block.start(), block.end(), "number", part.strip()
                 else:
                     for number in range(start, end + 1):
-                        yield "number", str(number)
-    for match in re.finditer(r"\\(?:[cC]ite[pt]?|autocite|parencite|textcite)\*?(?:\[[^\]]*\]){0,2}\{([^{}]+)\}", text):
+                        yield block.start(), block.end(), "number", str(number)
+    tex = r"\\(?:[cC]ite[pt]?|autocite|parencite|textcite)\*?(?:\[[^\]]*\]){0,2}\{([^{}]+)\}"
+    for match in re.finditer(tex, masked):
         for key in match[1].split(","):
-            yield "key", key.strip()
+            yield match.start(), match.end(), "key", key.strip()
     for token in registry["literal"]:
         prefix = r"(?<![A-Za-z0-9])" if re.match(r"[A-Za-z0-9]", token) else ""
         suffix = r"(?![A-Za-z0-9])" if re.search(r"[A-Za-z0-9]$", token) else ""
-        if re.search(prefix + re.escape(token) + suffix, text):
-            yield "literal", token
+        spelling = r"\s+".join(re.escape(word) for word in token.split())
+        for match in re.finditer(prefix + spelling + suffix, masked):
+            yield match.start(), match.end(), "literal", token
+
+
+def citation_tokens(text, registry):
+    for _, _, style, token in citation_occurrences(text, registry):
+        yield style, token
 
 def check_citations(cid, span, refs, anchors, registry, errors, review):
     supported = {anchors[aid]["source"] for aid in refs}
